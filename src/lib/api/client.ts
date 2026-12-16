@@ -33,6 +33,12 @@ export interface QueueStatus {
   gameId: string | null;
 }
 
+export interface GameInvitation {
+  gameId: string;
+  token: string;
+  expiresAt: string;
+}
+
 export interface WebSocketTicket {
   ticket: string;
   expiresAt: string;
@@ -245,6 +251,29 @@ export class EpsilonChessApi {
 
   async leaveQueue(): Promise<void> {
     await this.request<void>('/v1/matchmaking/queue', { method: 'DELETE' });
+  }
+
+  createInvitation(input: {
+    mode: 'casual' | 'rated';
+    initialClockMs: number;
+    incrementMs?: number;
+    expiresInHours?: number;
+  }): Promise<GameInvitation> {
+    return this.request('/v1/invitations', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    });
+  }
+
+  acceptInvitation(token: string): Promise<{ gameId: string }> {
+    return this.request('/v1/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify({ token })
+    });
+  }
+
+  revokeInvitation(gameId: string): Promise<void> {
+    return this.request<void>(`/v1/invitations/${encodeURIComponent(gameId)}`, { method: 'DELETE' });
   }
 
   async createGame(input: CreateGameInput): Promise<{ gameId: string }> {
