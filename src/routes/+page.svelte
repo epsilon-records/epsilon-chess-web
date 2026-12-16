@@ -142,6 +142,21 @@
             window.history.replaceState({}, '', url.toString());
           }
         }
+        const gameId = new URLSearchParams(window.location.search).get('game');
+        if (gameId && !onlineGameId) {
+          try {
+            const snapshot = await api.getGame(gameId);
+            applyOnlineSnapshot(snapshot);
+            void connectLive(gameId);
+            queueMessage = 'Tournament game loaded.';
+          } catch (error) {
+            queueMessage = error instanceof Error ? error.message : 'Unable to open this tournament game.';
+          } finally {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('game');
+            window.history.replaceState({}, '', url.toString());
+          }
+        }
       } catch (error) {
         apiConnected = false;
         accountError = error instanceof Error ? error.message : 'Unable to connect to Epsilon Chess Online.';
