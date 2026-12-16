@@ -587,7 +587,7 @@
         </div>
         <div class="board-actions">
           <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
-          <button class="secondary" onclick={resetGame}><RotateCcw size={16} /> New game</button>
+          <button class="secondary" onclick={() => resetGame()}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
       </section>
