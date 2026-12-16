@@ -79,18 +79,18 @@
     tournaments = await api.listTournaments();
   }
 
-  function signIn() {
+  async function signIn() {
     if (!clerk) {
-      message = 'Sign-in is unavailable because Clerk did not initialize. Please reload the page.';
+      message = 'Sign-up is unavailable because Clerk did not initialize. Please reload the page.';
       return;
     }
+    message = '';
     try {
-      clerk.openSignIn({
-        withSignUp: true,
+      await clerk.openSignUp({
         fallbackRedirectUrl: window.location.href
       });
     } catch (error) {
-      message = error instanceof Error ? error.message : 'Unable to open sign-in. Please reload and try again.';
+      message = error instanceof Error ? error.message : 'Unable to open sign-up. Please check the Clerk production configuration and try again.';
     }
   }
 
