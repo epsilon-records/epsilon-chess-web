@@ -17,6 +17,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Audit dependencies
+        run: npm audit --json > npm-audit.json || (cat npm-audit.json; exit 0)
       - run: npx svelte-kit sync
       - run: npm run check
       - run: npm run build
