@@ -307,7 +307,9 @@
       await refreshOnlineState();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to claim the expired clock.';
-      if (!message.includes('clock_not_expired') && !message.includes('game_not_active')) {
+      if (message.includes('game_not_active')) {
+        await refreshOnlineState();
+      } else if (!message.includes('clock_not_expired')) {
         queueMessage = message;
       }
     } finally {
