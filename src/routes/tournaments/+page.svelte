@@ -5,7 +5,7 @@
   const CLERK_FRONTEND_API = (() => {
     try {
       const encodedHost = PUBLIC_CLERK_PUBLISHABLE_KEY.split('_')[2];
-      return encodedHost ? atob(encodedHost).replace(/\\$/, '') : '';
+      return encodedHost ? atob(encodedHost).replace(/\$$/, '') : '';
     } catch {
       return '';
     }
