@@ -125,7 +125,7 @@
         profileVisibility = profile.profileVisibility;
         apiConnected = true;
         accountError = '';
-        const inviteToken = new URL(window.location.href).searchParams.get('invite');
+        const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
         if (inviteToken && !inviteProcessed) {
           inviteProcessed = true;
           try {
@@ -138,7 +138,7 @@
             queueMessage = error instanceof Error ? error.message : 'Unable to accept this invitation.';
           } finally {
             const url = new URL(window.location.href);
-            url.searchParams.delete('invite');
+            url.hash = '';
             window.history.replaceState({}, '', url.toString());
           }
         }
@@ -265,7 +265,7 @@
       });
       const snapshot = await api.getGame(invitation.gameId);
       applyOnlineSnapshot(snapshot);
-      inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(invitation.token)}`;
+      inviteLink = `${window.location.origin}/#invite=${encodeURIComponent(invitation.token)}`;
       queueMessage = 'Private game created. Share the invitation link to start playing.';
     } catch (error) {
       queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
