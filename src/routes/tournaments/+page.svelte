@@ -2,6 +2,14 @@
   import { onMount } from 'svelte';
   const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
   const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
+  const CLERK_FRONTEND_API = (() => {
+    try {
+      const encodedHost = PUBLIC_CLERK_PUBLISHABLE_KEY.split('_')[2];
+      return encodedHost ? atob(encodedHost).replace(/\\$/, '') : '';
+    } catch {
+      return '';
+    }
+  })();
   import {
     EpsilonChessApi,
     type PlayerProfile,
@@ -184,6 +192,10 @@
 </script>
 
 <svelte:head>
+  {#if CLERK_FRONTEND_API}
+    <link rel="preconnect" href={`https://${CLERK_FRONTEND_API}`} crossorigin="anonymous" />
+    <link rel="dns-prefetch" href={`https://${CLERK_FRONTEND_API}`} />
+  {/if}
   <title>Epsilon Chess — Tournaments</title>
   <meta name="description" content="Join tournaments in the independent Epsilon Chess federation." />
 </svelte:head>
