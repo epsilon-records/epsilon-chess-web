@@ -624,7 +624,7 @@
       <section class="board-column" aria-label="Chess board">
         <div class="player-strip opponent">
           <div class="avatar black">♟</div>
-          <div class="player-info"><strong>Black</strong><span>Opponent</span></div>
+          <div class="player-info"><strong>Black</strong><span>{onlineSnapshot ? onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'Opponent'}</span></div>
           <span class="clock">{formatClock("b")}</span>
         </div>
 
@@ -656,7 +656,7 @@
 
         <div class="player-strip">
           <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? 'You · Epsilon player' : 'You · Local board'}</span></div>
+          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'You · Local board'}</span></div>
           <span class="clock">{formatClock("w")}</span>
         </div>
         <div class="board-actions">
