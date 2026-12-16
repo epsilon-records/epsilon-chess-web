@@ -1,0 +1,114 @@
+export interface PlayerProfile {
+  id: string;
+  displayName: string;
+}
+
+export interface GameMove {
+  ply: number;
+  playerId: string;
+  uci: string;
+  san: string;
+  fenAfter: string;
+  clockRemainingMs: number;
+  gameVersion: number;
+}
+
+export interface GameSnapshot {
+  gameId: string;
+  status: string;
+  mode: string;
+  version: number;
+  initialFen: string;
+  currentFen: string;
+  whitePlayerId: string;
+  blackPlayerId: string | null;
+  whiteClockMs: number;
+  blackClockMs: number;
+  incrementMs: number;
+  result: string | null;
+  moves: GameMove[];
+}
+
+export interface CreateGameInput {
+  opponentPlayerId: string;
+  mode: 'casual' | 'rated';
+  initialClockMs: number;
+  incrementMs?: number;
+  startFen?: string;
+}
+
+export interface SubmitMoveInput {
+  commandId: string;
+  expectedVersion: number;
+  uci: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/**
+ * Thin typed client for Epsilon Chess Online.
+ * The caller supplies a short-lived OIDC access token; this module never
+ * persists credentials or decides game state.
+ */
+export class EpsilonChessApi {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly getAccessToken: () => Promise<string>
+  ) {}
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const token = await this.getAccessToken();
+    const response = await fetch(new URL(path, this.baseUrl), {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...init.headers
+      }
+    });
+
+    if (!response.ok) {
+      let code: string | undefined;
+      try {
+        code = (await response.json() as { error?: string }).error;
+      } catch {
+        // Preserve the HTTP status when the server does not return JSON.
+      }
+      throw new ApiError(code ?? `Request failed (${response.status})`, response.status, code);
+    }
+
+    return response.json() as Promise<T>;
+  }
+
+  getCurrentPlayer(): Promise<PlayerProfile> {
+    return this.request('/v1/me');
+  }
+
+  async createGame(input: CreateGameInput): Promise<{ gameId: string }> {
+    return this.request('/v1/games', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    });
+  }
+
+  getGame(gameId: string): Promise<GameSnapshot> {
+    return this.request(`/v1/games/${encodeURIComponent(gameId)}`);
+  }
+
+  submitMove(gameId: string, input: SubmitMoveInput): Promise<unknown> {
+    return this.request(`/v1/games/${encodeURIComponent(gameId)}/moves`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    });
+  }
+}
