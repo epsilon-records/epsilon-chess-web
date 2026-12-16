@@ -17,6 +17,7 @@ export interface QueueStatus {
   pool: string | null;
   mode: string | null;
   queuedAt: string | null;
+  gameId: string | null;
 }
 
 export interface GameMove {
