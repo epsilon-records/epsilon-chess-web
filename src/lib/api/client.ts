@@ -20,6 +20,11 @@ export interface QueueStatus {
   gameId: string | null;
 }
 
+export interface WebSocketTicket {
+  ticket: string;
+  expiresAt: string;
+}
+
 export interface Tournament {
   id: string;
   slug: string;
@@ -203,6 +208,10 @@ export class EpsilonChessApi {
 
   getPlayer(username: string): Promise<PublicPlayerProfile> {
     return this.request(`/v1/players/${encodeURIComponent(username)}`);
+  }
+
+  createWebSocketTicket(): Promise<WebSocketTicket> {
+    return this.request('/v1/ws-ticket', { method: 'POST' });
   }
 
   getQueueStatus(): Promise<QueueStatus> {
