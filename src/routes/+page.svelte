@@ -302,6 +302,7 @@
     </a>
     <nav aria-label="Main navigation">
       <a class="active" href="/">Play</a>
+      <a href="/tournaments">Tournaments</a>
       <a href="https://epsilonchess.org">About</a>
     </nav>
     <div class="account-area">
