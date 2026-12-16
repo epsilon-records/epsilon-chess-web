@@ -14,6 +14,11 @@
   let accountName = '';
   let profile: PlayerProfile | null = null;
   let ratings: PlayerRating[] = [];
+  let editingProfile = false;
+  let profileUsername = '';
+  let profileDisplayName = '';
+  let profileCountryCode = '';
+  let profileBio = '';
   let accountError = '';
   let apiConnected = false;
   let queuePool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
@@ -96,6 +101,10 @@
       if (!api) return;
       try {
         [profile, ratings] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings()]);
+        profileUsername = profile.username;
+        profileDisplayName = profile.displayName;
+        profileCountryCode = profile.countryCode ?? '';
+        profileBio = profile.bio;
         apiConnected = true;
         accountError = '';
       } catch (error) {
@@ -256,6 +265,22 @@
     }
   }
 
+  async function saveProfile() {
+    if (!api) return;
+    try {
+      profile = await api.updateProfile({
+        username: profileUsername,
+        displayName: profileDisplayName,
+        countryCode: profileCountryCode || undefined,
+        bio: profileBio
+      });
+      editingProfile = false;
+      accountError = '';
+    } catch (error) {
+      accountError = error instanceof Error ? error.message : 'Unable to save your profile.';
+    }
+  }
+
   function openSignIn() {
     clerk?.openSignIn();
   }
@@ -376,7 +401,8 @@
         <span class="account-loading">Loading account…</span>
       {:else if signedIn}
         <span class="account-name"><UserRound size={14} /> {profile?.username ?? accountName}</span>
-        <button class="account-button" onclick={openAccount}>Account</button>
+        <button class="account-button" onclick={() => editingProfile = !editingProfile}>Edit profile</button>
+        <button class="account-button quiet" onclick={openAccount}>Account</button>
         <button class="account-button quiet" onclick={signOut}>Sign out</button>
       {:else}
         <button class="account-button" onclick={openSignIn}>Join / Sign in</button>
@@ -394,6 +420,20 @@
       <div class="version">EPSILON FEDERATION <span>·</span> WEB 0.1.0</div>
     </section>
 
+    {#if signedIn && editingProfile}
+      <section class="profile-editor">
+        <div><strong>Edit federation profile</strong><button class="account-button quiet" onclick={() => editingProfile = false}>Close</button></div>
+        <label for="profile-username">Username</label>
+        <input id="profile-username" bind:value={profileUsername} minlength="3" maxlength="24" pattern="[a-z0-9_]+" />
+        <label for="profile-display-name">Display name</label>
+        <input id="profile-display-name" bind:value={profileDisplayName} maxlength="40" />
+        <label for="profile-country">Country code (optional)</label>
+        <input id="profile-country" bind:value={profileCountryCode} maxlength="2" placeholder="NL" />
+        <label for="profile-bio">Bio</label>
+        <textarea id="profile-bio" bind:value={profileBio} maxlength="160" rows="2"></textarea>
+        <button class="account-button" onclick={saveProfile}>Save profile</button>
+      </section>
+    {/if}
     {#if accountError}
       <p class="account-message" role="status">{accountError}</p>
     {:else if signedIn && apiConnected}
