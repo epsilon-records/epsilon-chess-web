@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Chess, type Square } from 'chess.js';
-  import { RotateCcw, Undo2, WifiOff } from 'lucide-svelte';
+  import { RotateCcw, Undo2, WifiOff } from '@lucide/svelte';
 
   const game = new Chess();
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
