@@ -80,7 +80,18 @@
   }
 
   function signIn() {
-    clerk?.openSignIn();
+    if (!clerk) {
+      message = 'Sign-in is unavailable because Clerk did not initialize. Please reload the page.';
+      return;
+    }
+    try {
+      clerk.openSignIn({
+        withSignUp: true,
+        fallbackRedirectUrl: window.location.href
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : 'Unable to open sign-in. Please reload and try again.';
+    }
   }
 
   async function createTournament(event: SubmitEvent) {
