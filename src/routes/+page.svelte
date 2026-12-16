@@ -9,10 +9,20 @@
     bk: '♚', bq: '♛', br: '♜', bb: '♝', bn: '♞', bp: '♟'
   };
 
+  type BoardCell = {
+    square: string;
+    piece: string;
+    color: 'w' | 'b' | undefined;
+    dark: boolean;
+    active: boolean;
+    recent: boolean;
+  };
+
   let fen = game.fen();
   let selected: string | null = null;
   let history: string[] = [];
   let lastMove: { from: string; to: string } | null = null;
+  let board: BoardCell[] = [];
 
   $: board = fen ? game.board().flatMap((rank, row) =>
     rank.map((piece, col) => {
