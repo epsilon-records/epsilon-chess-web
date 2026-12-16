@@ -131,3 +131,8 @@ footer { display: flex; justify-content: space-between; margin-top: 54px; paddin
 .rating-row { display: grid; grid-template-columns: 1fr 54px 75px; align-items: center; gap: 8px; padding: 6px 0; color: #a4ada0; font-size: 11px; text-transform: capitalize; }
 .rating-row strong { color: #e2e8dd; text-align: right; font-variant-numeric: tabular-nums; }
 .rating-row small { text-align: right; color: #879183; font-size: 9px; }
+
+.profile-editor { display: grid; gap: 8px; max-width: 520px; padding: 16px; margin: -10px 0 24px; border: 1px solid #3c513a; border-radius: 7px; background: #222822; }
+.profile-editor > div { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; color: #e2e8dd; font-size: 12px; }
+.profile-editor label { color: #a0a99c; font-size: 10px; }
+.profile-editor input, .profile-editor textarea { width: 100%; box-sizing: border-box; border: 1px solid #3a4439; border-radius: 5px; padding: 8px 10px; color: #e2e8dd; background: #252c25; font: inherit; font-size: 12px; }
