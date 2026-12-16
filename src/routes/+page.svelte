@@ -22,6 +22,9 @@
   let onlineGameId: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
+  let liveSocket: WebSocket | null = null;
+  let liveConnecting = false;
+  let liveConnected = false;
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
   const glyphs: Record<string, string> = {
     wk: '♔', wq: '♕', wr: '♖', wb: '♗', wn: '♘', wp: '♙',
@@ -104,8 +107,63 @@
       disposed = true;
       unsubscribe?.();
       window.clearInterval(pollTimer);
+      liveSocket?.close();
+      liveSocket = null;
     };
   });
+
+  async function connectLive(gameId: string) {
+    if (!api || liveConnecting || liveSocket?.readyState === WebSocket.OPEN) return;
+    if (liveSocket?.readyState === WebSocket.CONNECTING) return;
+    liveConnecting = true;
+    try {
+      const ticket = await api.createWebSocketTicket();
+      if (gameId !== onlineGameId) return;
+      const endpoint = new URL('/v1/ws', PUBLIC_API_BASE_URL);
+      endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+      endpoint.searchParams.set('ticket', ticket.ticket);
+      endpoint.searchParams.set('gameId', gameId);
+      endpoint.searchParams.set('afterVersion', String(onlineVersion));
+      const socket = new WebSocket(endpoint);
+      liveSocket = socket;
+      socket.onopen = () => {
+        liveConnected = true;
+        socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+      };
+      socket.onmessage = async (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as { type?: string; version?: number; fen?: string };
+          if (message.type === 'snapshot' && typeof message.fen === 'string') {
+            if (message.version !== onlineVersion || message.fen !== game.fen()) {
+              game.load(message.fen);
+              fen = game.fen();
+              onlineVersion = message.version ?? onlineVersion;
+              selected = null;
+            }
+            socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+          } else if (message.type === 'event') {
+            const snapshot = await api?.getGame(gameId);
+            if (snapshot) {
+              applyOnlineSnapshot(snapshot);
+              socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+            }
+          }
+        } catch {
+          queueMessage = 'Live update received; refreshing authoritative game state…';
+        }
+      };
+      socket.onclose = () => {
+        liveConnected = false;
+        if (liveSocket === socket) liveSocket = null;
+      };
+      socket.onerror = () => { liveConnected = false; };
+    } catch (error) {
+      liveConnected = false;
+      queueMessage = error instanceof Error ? error.message : 'Live connection unavailable; polling remains active.';
+    } finally {
+      liveConnecting = false;
+    }
+  }
 
   async function refreshOnlineState() {
     if (!api || !signedIn || queueBusy) return;
@@ -113,6 +171,7 @@
       if (onlineGameId) {
         const snapshot = await api.getGame(onlineGameId);
         if (snapshot.version !== onlineVersion) applyOnlineSnapshot(snapshot);
+        void connectLive(onlineGameId);
         return;
       }
       const queue = await api.getQueueStatus();
@@ -120,6 +179,7 @@
         onlineGameId = queue.gameId;
         const snapshot = await api.getGame(queue.gameId);
         applyOnlineSnapshot(snapshot);
+        void connectLive(queue.gameId);
         queueMessage = 'Matched. Game in progress.';
       } else if (queue.queued) {
         queueMessage = 'Searching for an opponent…';
@@ -155,6 +215,7 @@
       if (result.gameId) {
         const snapshot = await api.getGame(result.gameId);
         applyOnlineSnapshot(snapshot);
+        void connectLive(result.gameId);
         queueMessage = 'Matched. Game in progress.';
       }
     } catch (error) {
@@ -265,6 +326,9 @@
   }
 
   function resetGame() {
+    liveSocket?.close();
+    liveSocket = null;
+    liveConnected = false;
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
@@ -387,7 +451,7 @@
           <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
           <span class="status-dot"></span>
         </div>
-        <div class="game-status">{onlineGameId ? 'Online · ' + status : status}</div>
+        <div class="game-status">{onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
         <div class="matchmaking">
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
