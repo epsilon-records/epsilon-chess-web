@@ -136,3 +136,44 @@ footer { display: flex; justify-content: space-between; margin-top: 54px; paddin
 .profile-editor > div { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; color: #e2e8dd; font-size: 12px; }
 .profile-editor label { color: #a0a99c; font-size: 10px; }
 .profile-editor input, .profile-editor textarea { width: 100%; box-sizing: border-box; border: 1px solid #3a4439; border-radius: 5px; padding: 8px 10px; color: #e2e8dd; background: #252c25; font: inherit; font-size: 12px; }
+
+
+/* Control sizing, contrast, and overflow fixes */
+:root { color-scheme: dark; }
+button, select, input, textarea { font-family: inherit; }
+.account-button, .secondary, .queue-actions button {
+  min-height: 40px; line-height: 1.35; padding-top: 9px; padding-bottom: 9px;
+  color: #f0f3ec; white-space: normal; overflow-wrap: anywhere;
+}
+.account-button.quiet { color: #d0d8ca; }
+.account-button:disabled, .secondary:disabled, .queue-actions button:disabled { color: #a4ada0; }
+.matchmaking select, .profile-editor select {
+  display: block; width: 100%; min-width: 0; min-height: 42px;
+  padding: 10px 36px 10px 12px; border: 1px solid #596653; border-radius: 6px;
+  background-color: #202820; color: #f1f4ed; font: inherit; font-size: 13px;
+  line-height: 1.4; color-scheme: dark;
+}
+.matchmaking select option, .profile-editor select option { background: #202820; color: #f1f4ed; }
+.profile-editor input, .profile-editor textarea {
+  min-height: 40px; color: #f1f4ed; background: #202820; border-color: #596653;
+  font-size: 13px; line-height: 1.4;
+}
+.profile-editor label, .matchmaking label { color: #c3ccbd; font-size: 12px; line-height: 1.4; }
+.board-actions, .queue-actions { flex-wrap: wrap; min-width: 0; }
+.board-actions > button, .queue-actions > button { flex: 0 1 auto; min-width: 0; }
+.text-action { min-height: 40px; line-height: 1.4; color: #c7d6ba; }
+.account-area { min-width: 0; flex-wrap: wrap; }
+.account-area button { flex: 0 0 auto; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid #b5c99f; outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .topbar { height: auto; min-height: 58px; padding-top: 9px; padding-bottom: 9px; flex-wrap: wrap; row-gap: 8px; }
+  nav { height: 38px; gap: 16px; }
+  .account-area { width: 100%; margin-left: 0; justify-content: flex-end; }
+  .account-button, .secondary, .queue-actions button { min-height: 42px; padding: 10px 12px; font-size: 12px; }
+  .board-actions { align-items: stretch; }
+  .board-actions .secondary { flex: 1 1 calc(50% - 8px); justify-content: center; }
+  .board-actions .text-action { flex: 1 1 100%; text-align: center; }
+  .queue-actions > button { flex: 1 1 120px; justify-content: center; }
+}
