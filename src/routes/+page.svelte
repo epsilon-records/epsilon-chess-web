@@ -186,8 +186,8 @@
           {/if}
         </div>
         <div class="panel-footer">
-          <div class="engine-label"><span class="engine-dot"></span> EPSILON ENGINE</div>
-          <p>Online play is being connected to the Epsilon Chess server. This board currently runs as a local preview.</p>
+          <div class="engine-label"><span class="engine-dot"></span> RULES AUTHORITY</div>
+          <p>Online games will be validated by Epsilon Engine on the server. This board currently runs as a local preview.</p>
         </div>
       </aside>
     </div>
