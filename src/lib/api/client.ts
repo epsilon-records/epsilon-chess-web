@@ -1,6 +1,22 @@
 export interface PlayerProfile {
   id: string;
+  username: string;
   displayName: string;
+}
+
+export interface PublicPlayerProfile {
+  username: string;
+  displayName: string;
+  countryCode: string | null;
+  bio: string;
+  createdAt: string;
+}
+
+export interface QueueStatus {
+  queued: boolean;
+  pool: string | null;
+  mode: string | null;
+  queuedAt: string | null;
 }
 
 export interface GameMove {
@@ -92,6 +108,33 @@ export class EpsilonChessApi {
 
   getCurrentPlayer(): Promise<PlayerProfile> {
     return this.request('/v1/me');
+  }
+
+  updateProfile(input: {
+    username?: string;
+    displayName?: string;
+    countryCode?: string;
+    bio?: string;
+  }): Promise<PlayerProfile> {
+    return this.request('/v1/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    });
+  }
+
+  getPlayer(username: string): Promise<PublicPlayerProfile> {
+    return this.request(`/v1/players/${encodeURIComponent(username)}`);
+  }
+
+  joinQueue(pool: 'bullet' | 'blitz' | 'rapid' | 'classical', mode: 'casual' | 'rated'): Promise<QueueStatus> {
+    return this.request('/v1/matchmaking/queue', {
+      method: 'POST',
+      body: JSON.stringify({ pool, mode })
+    });
+  }
+
+  async leaveQueue(): Promise<void> {
+    await this.request<void>('/v1/matchmaking/queue', { method: 'DELETE' });
   }
 
   async createGame(input: CreateGameInput): Promise<{ gameId: string }> {
