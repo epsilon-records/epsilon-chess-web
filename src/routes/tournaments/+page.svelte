@@ -228,12 +228,10 @@
                 <span>{tournament.format.replace('_', ' ')} · {tournament.pool} · {tournament.mode}</span>
                 <span>{tournament.currentRound}/{tournament.roundsTotal} rounds · max {tournament.maxPlayers} players</span>
               </button>
-              {#if tournament.status === 'registration'}
+              {#if tournament.status === 'registration' && tournament.createdBy !== profile?.id}
                 <button class="join" onclick={() => joinTournament(tournament)} disabled={busy}>Register</button>
               {:else if tournament.createdBy === profile?.id && tournament.status === 'in_progress'}
                 <button class="join" onclick={() => nextRound(tournament)} disabled={busy}>Next round</button>
-              {:else if tournament.createdBy === profile?.id && tournament.status === 'registration'}
-                <button class="join" onclick={() => startTournament(tournament)} disabled={busy}>Start</button>
               {/if}
               {#if tournament.createdBy === profile?.id && tournament.status === 'registration'}
                 <button class="start" onclick={() => startTournament(tournament)} disabled={busy}>Start event</button>
