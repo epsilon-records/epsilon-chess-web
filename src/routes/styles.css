@@ -104,3 +104,16 @@ footer { display: flex; justify-content: space-between; margin-top: 54px; paddin
   .piece { font-size: clamp(24px, 9vw, 42px); }
   footer { font-size: 8px; gap: 12px; }
 }
+
+.account-area { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+.account-loading, .account-name { display: inline-flex; align-items: center; gap: 7px; color: #a4ada0; font-size: 11px; }
+.account-button { border: 1px solid #53634f; background: #2a3429; color: #e6ecdf; border-radius: 6px; padding: 8px 11px; font-size: 11px; cursor: pointer; }
+.account-button:hover { background: #354333; border-color: #829577; }
+.account-button.quiet { border-color: transparent; background: transparent; color: #a4ada0; }
+.account-message { display: flex; align-items: center; gap: 8px; border: 1px solid #514738; border-radius: 6px; background: #2c2922; color: #d7c19a; padding: 10px 13px; font-size: 12px; margin: -12px 0 24px; }
+.account-message.connected { border-color: #3c513a; background: #222c22; color: #b7c9ae; }
+@media (max-width: 520px) {
+  .account-area { gap: 5px; }
+  .account-name { display: none; }
+  .account-button { padding: 7px 8px; font-size: 10px; }
+}
