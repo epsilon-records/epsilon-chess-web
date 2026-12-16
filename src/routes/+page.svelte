@@ -35,6 +35,9 @@
   let queueMode: 'casual' | 'rated' = 'casual';
   let queueMessage = '';
   let queueBusy = false;
+  let inviteBusy = false;
+  let inviteLink = '';
+  let inviteProcessed = false;
   let onlineGameId: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
@@ -104,6 +107,7 @@
           }
           authLoading = false;
         });
+        if (instance.user) void loadFederationProfile();
       } catch (error) {
         accountError = error instanceof Error ? error.message : 'Unable to initialize Clerk.';
         authLoading = false;
@@ -121,6 +125,23 @@
         profileVisibility = profile.profileVisibility;
         apiConnected = true;
         accountError = '';
+        const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
+        if (inviteToken && !inviteProcessed) {
+          inviteProcessed = true;
+          try {
+            const accepted = await api.acceptInvitation(inviteToken);
+            const snapshot = await api.getGame(accepted.gameId);
+            applyOnlineSnapshot(snapshot);
+            void connectLive(accepted.gameId);
+            queueMessage = 'Invitation accepted. Game started.';
+          } catch (error) {
+            queueMessage = error instanceof Error ? error.message : 'Unable to accept this invitation.';
+          } finally {
+            const url = new URL(window.location.href);
+            url.hash = '';
+            window.history.replaceState({}, '', url.toString());
+          }
+        }
       } catch (error) {
         apiConnected = false;
         accountError = error instanceof Error ? error.message : 'Unable to connect to Epsilon Chess Online.';
@@ -226,6 +247,56 @@
     const last = snapshot.moves.at(-1);
     lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
     selected = null;
+  }
+
+  async function createInvitation() {
+    if (!api || !signedIn) {
+      openSignIn();
+      return;
+    }
+    inviteBusy = true;
+    try {
+      const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
+      const invitation = await api.createInvitation({
+        mode: queueMode,
+        initialClockMs,
+        incrementMs: 0,
+        expiresInHours: 24
+      });
+      const snapshot = await api.getGame(invitation.gameId);
+      applyOnlineSnapshot(snapshot);
+      inviteLink = `${window.location.origin}/#invite=${encodeURIComponent(invitation.token)}`;
+      queueMessage = 'Private game created. Share the invitation link to start playing.';
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
+    } finally {
+      inviteBusy = false;
+    }
+  }
+
+  async function revokeInvitation() {
+    if (!api || !onlineGameId || onlineSnapshot?.status !== 'waiting') return;
+    inviteBusy = true;
+    try {
+      await api.revokeInvitation(onlineGameId);
+      resetGame(true);
+      inviteLink = '';
+      queueMessage = 'Invitation revoked.';
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to revoke invitation.';
+    } finally {
+      inviteBusy = false;
+    }
+  }
+
+  async function copyInvitationLink() {
+    if (!inviteLink) return;
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      queueMessage = 'Invitation link copied.';
+    } catch {
+      queueMessage = 'Copy is unavailable. Select and copy the invitation link.';
+    }
   }
 
   async function findOpponent() {
@@ -346,7 +417,7 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
-    if (game.isGameOver()) return;
+    if (game.isGameOver() || onlineSnapshot?.status === 'waiting') return;
     if (onlineSnapshot && profile) {
       const playerToMove = game.turn() === 'w'
         ? onlineSnapshot.whitePlayerId
@@ -380,13 +451,17 @@
     if (target?.color === game.turn()) selected = square;
   }
 
-  function resetGame() {
+  function resetGame(skipInvitationRevoke = false) {
+    if (!skipInvitationRevoke && api && onlineGameId && onlineSnapshot?.status === 'waiting') {
+      void api.revokeInvitation(onlineGameId).catch(() => {});
+    }
     liveSocket?.close();
     liveSocket = null;
     liveConnected = false;
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
+    inviteLink = '';
     queueMessage = '';
     game.reset();
     selected = null;
@@ -507,12 +582,12 @@
 
         <div class="player-strip">
           <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>You · Local board</span></div>
+          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? 'You · Epsilon player' : 'You · Local board'}</span></div>
           <span class="clock">10:00</span>
         </div>
         <div class="board-actions">
           <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
-          <button class="secondary" onclick={resetGame}><RotateCcw size={16} /> New game</button>
+          <button class="secondary" onclick={() => resetGame()}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
       </section>
@@ -522,7 +597,7 @@
           <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
           <span class="status-dot"></span>
         </div>
-        <div class="game-status">{onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
         <div class="matchmaking">
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
@@ -538,9 +613,19 @@
             <option value="rated">Rated</option>
           </select>
           <div class="queue-actions">
-            <button class="account-button" onclick={findOpponent} disabled={queueBusy || Boolean(onlineGameId)}>Find opponent</button>
-            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy}>Cancel</button>
+            <button class="account-button" onclick={findOpponent} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Find opponent</button>
+            <button class="account-button quiet" onclick={createInvitation} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Invite a friend</button>
+            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
           </div>
+          {#if inviteLink}
+            <div class="invite-share">
+              <label for="invite-link">Private invitation link</label>
+              <input id="invite-link" readonly value={inviteLink} onfocus={(event) => event.currentTarget.select()} />
+              <button class="account-button quiet" onclick={copyInvitationLink}>Copy link</button>
+              <button class="account-button quiet" onclick={revokeInvitation} disabled={inviteBusy}>Revoke invitation</button>
+            </div>
+          {/if}
+          {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
           {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
         </div>
         <div class="move-section">
