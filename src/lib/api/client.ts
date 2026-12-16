@@ -2,6 +2,8 @@ export interface PlayerProfile {
   id: string;
   username: string;
   displayName: string;
+  countryCode: string | null;
+  bio: string;
 }
 
 export interface PlayerRating {
