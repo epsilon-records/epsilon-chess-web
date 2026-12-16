@@ -73,6 +73,9 @@
         await instance.load();
         if (disposed) return;
         clerk = instance;
+        signedIn = Boolean(instance.user);
+        accountName = instance.user?.fullName || instance.user?.username || 'Epsilon player';
+        authLoading = false;
 
         api = new EpsilonChessApi(PUBLIC_API_BASE_URL, async () => {
           const token = await instance.session?.getToken({ template: 'epsilon-chess-online' });
@@ -284,20 +287,20 @@
     }
   }
 
-  function openSignIn() {
+  async function openSignIn() {
     if (!clerk) {
       accountError = authLoading
         ? 'Authentication is still loading. Please try again in a moment.'
-        : 'Sign-in is unavailable because Clerk did not initialize. Please reload the page.';
+        : 'Sign-up is unavailable because Clerk did not initialize. Please reload the page.';
       return;
     }
+    accountError = '';
     try {
-      clerk.openSignIn({
-        withSignUp: true,
+      await clerk.openSignUp({
         fallbackRedirectUrl: window.location.href
       });
     } catch (error) {
-      accountError = error instanceof Error ? error.message : 'Unable to open sign-in. Please reload and try again.';
+      accountError = error instanceof Error ? error.message : 'Unable to open sign-up. Please check the Clerk production configuration and try again.';
     }
   }
 
