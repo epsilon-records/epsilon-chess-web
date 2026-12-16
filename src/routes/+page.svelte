@@ -1,8 +1,37 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
-  import { RotateCcw, Undo2, WifiOff } from '@lucide/svelte';
+  import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
+  const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
+  const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
+  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot, type PlayerRating } from '../lib/api/client';
 
-  const game = new Chess();
+  let game = new Chess();
+  let clerk: any = null;
+  let api: EpsilonChessApi | null = null;
+  let signedIn = false;
+  let authLoading = true;
+  let accountName = '';
+  let profile: PlayerProfile | null = null;
+  let ratings: PlayerRating[] = [];
+  let editingProfile = false;
+  let profileUsername = '';
+  let profileDisplayName = '';
+  let profileCountryCode = '';
+  let profileBio = '';
+  let profileVisibility: 'public' | 'private' = 'public';
+  let accountError = '';
+  let apiConnected = false;
+  let queuePool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
+  let queueMode: 'casual' | 'rated' = 'casual';
+  let queueMessage = '';
+  let queueBusy = false;
+  let onlineGameId: string | null = null;
+  let onlineVersion = 0;
+  let onlineSnapshot: GameSnapshot | null = null;
+  let liveSocket: WebSocket | null = null;
+  let liveConnecting = false;
+  let liveConnected = false;
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
   const glyphs: Record<string, string> = {
     wk: '♔', wq: '♕', wr: '♖', wb: '♗', wn: '♘', wp: '♙',
@@ -23,6 +52,249 @@
   let history: string[] = [];
   let lastMove: { from: string; to: string } | null = null;
   let board: BoardCell[] = [];
+
+  onMount(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    const pollTimer = window.setInterval(() => {
+      void refreshOnlineState();
+    }, 2000);
+
+    async function initializeAuth() {
+      if (!PUBLIC_CLERK_PUBLISHABLE_KEY) {
+        accountError = 'Clerk is not configured. Add PUBLIC_CLERK_PUBLISHABLE_KEY to the deployment environment.';
+        authLoading = false;
+        return;
+      }
+
+      try {
+        const { Clerk } = await import('@clerk/clerk-js');
+        const instance = new Clerk(PUBLIC_CLERK_PUBLISHABLE_KEY);
+        await instance.load();
+        if (disposed) return;
+        clerk = instance;
+
+        api = new EpsilonChessApi(PUBLIC_API_BASE_URL, async () => {
+          const token = await instance.session?.getToken({ template: 'epsilon-chess-online' });
+          if (!token) throw new Error('Your Epsilon Chess session has expired. Please sign in again.');
+          return token;
+        });
+
+        unsubscribe = instance.addListener(({ user }) => {
+          signedIn = Boolean(user);
+          accountName = user?.fullName || user?.username || 'Epsilon player';
+          if (user) {
+            void loadFederationProfile();
+          } else {
+            profile = null;
+            ratings = [];
+            apiConnected = false;
+          }
+          authLoading = false;
+        });
+      } catch (error) {
+        accountError = error instanceof Error ? error.message : 'Unable to initialize Clerk.';
+        authLoading = false;
+      }
+    }
+
+    async function loadFederationProfile() {
+      if (!api) return;
+      try {
+        [profile, ratings] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings()]);
+        profileUsername = profile.username;
+        profileDisplayName = profile.displayName;
+        profileCountryCode = profile.countryCode ?? '';
+        profileBio = profile.bio;
+        profileVisibility = profile.profileVisibility;
+        apiConnected = true;
+        accountError = '';
+      } catch (error) {
+        apiConnected = false;
+        accountError = error instanceof Error ? error.message : 'Unable to connect to Epsilon Chess Online.';
+      }
+    }
+
+    void initializeAuth();
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      window.clearInterval(pollTimer);
+      liveSocket?.close();
+      liveSocket = null;
+    };
+  });
+
+  async function connectLive(gameId: string) {
+    if (!api || liveConnecting || liveSocket?.readyState === WebSocket.OPEN) return;
+    if (liveSocket?.readyState === WebSocket.CONNECTING) return;
+    liveConnecting = true;
+    try {
+      const ticket = await api.createWebSocketTicket();
+      if (gameId !== onlineGameId) return;
+      const endpoint = new URL('/v1/ws', PUBLIC_API_BASE_URL);
+      endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+      endpoint.searchParams.set('ticket', ticket.ticket);
+      endpoint.searchParams.set('gameId', gameId);
+      endpoint.searchParams.set('afterVersion', String(onlineVersion));
+      const socket = new WebSocket(endpoint);
+      liveSocket = socket;
+      socket.onopen = () => {
+        liveConnected = true;
+        socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+      };
+      socket.onmessage = async (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as { type?: string; version?: number; fen?: string };
+          if (message.type === 'snapshot' && typeof message.fen === 'string') {
+            if (message.version !== onlineVersion || message.fen !== game.fen()) {
+              game.load(message.fen);
+              fen = game.fen();
+              onlineVersion = message.version ?? onlineVersion;
+              selected = null;
+            }
+            socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+          } else if (message.type === 'event') {
+            const snapshot = await api?.getGame(gameId);
+            if (snapshot) {
+              applyOnlineSnapshot(snapshot);
+              socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+            }
+          }
+        } catch {
+          queueMessage = 'Live update received; refreshing authoritative game state…';
+        }
+      };
+      socket.onclose = () => {
+        liveConnected = false;
+        if (liveSocket === socket) liveSocket = null;
+      };
+      socket.onerror = () => { liveConnected = false; };
+    } catch (error) {
+      liveConnected = false;
+      queueMessage = error instanceof Error ? error.message : 'Live connection unavailable; polling remains active.';
+    } finally {
+      liveConnecting = false;
+    }
+  }
+
+  async function refreshOnlineState() {
+    if (!api || !signedIn || queueBusy) return;
+    try {
+      if (onlineGameId) {
+        const snapshot = await api.getGame(onlineGameId);
+        if (snapshot.version !== onlineVersion) applyOnlineSnapshot(snapshot);
+        void connectLive(onlineGameId);
+        return;
+      }
+      const queue = await api.getQueueStatus();
+      if (queue.gameId) {
+        onlineGameId = queue.gameId;
+        const snapshot = await api.getGame(queue.gameId);
+        applyOnlineSnapshot(snapshot);
+        void connectLive(queue.gameId);
+        queueMessage = 'Matched. Game in progress.';
+      } else if (queue.queued) {
+        queueMessage = 'Searching for an opponent…';
+      } else if (queueMessage.startsWith('Searching')) {
+        queueMessage = '';
+      }
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
+    }
+  }
+
+  function applyOnlineSnapshot(snapshot: GameSnapshot) {
+    onlineSnapshot = snapshot;
+    onlineGameId = snapshot.gameId;
+    onlineVersion = snapshot.version;
+    game.load(snapshot.currentFen);
+    fen = game.fen();
+    history = snapshot.moves.map((move) => move.san);
+    const last = snapshot.moves.at(-1);
+    lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
+    selected = null;
+  }
+
+  async function findOpponent() {
+    if (!api || !signedIn) {
+      openSignIn();
+      return;
+    }
+    queueBusy = true;
+    try {
+      const result = await api.joinQueue(queuePool, queueMode);
+      queueMessage = result.gameId ? 'Opponent found. Loading game…' : 'Searching for an opponent…';
+      if (result.gameId) {
+        const snapshot = await api.getGame(result.gameId);
+        applyOnlineSnapshot(snapshot);
+        void connectLive(result.gameId);
+        queueMessage = 'Matched. Game in progress.';
+      }
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to join matchmaking.';
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function cancelQueue() {
+    if (!api) return;
+    queueBusy = true;
+    try {
+      await api.leaveQueue();
+      queueMessage = 'Matchmaking cancelled.';
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to cancel matchmaking.';
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function submitOnlineMove(uci: string, expectedVersion: number) {
+    if (!api || !onlineGameId) return;
+    try {
+      await api.submitMove(onlineGameId, {
+        commandId: crypto.randomUUID(),
+        expectedVersion,
+        uci
+      });
+      const snapshot = await api.getGame(onlineGameId);
+      applyOnlineSnapshot(snapshot);
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Move was not accepted by the server.';
+      await refreshOnlineState();
+    }
+  }
+
+  async function saveProfile() {
+    if (!api) return;
+    try {
+      profile = await api.updateProfile({
+        username: profileUsername,
+        displayName: profileDisplayName,
+        countryCode: profileCountryCode || undefined,
+        bio: profileBio,
+        profileVisibility
+      });
+      editingProfile = false;
+      accountError = '';
+    } catch (error) {
+      accountError = error instanceof Error ? error.message : 'Unable to save your profile.';
+    }
+  }
+
+  function openSignIn() {
+    clerk?.openSignIn();
+  }
+
+  function openAccount() {
+    clerk?.openUserProfile();
+  }
+
+  async function signOut() {
+    await clerk?.signOut();
+  }
 
   $: board = fen ? game.board().flatMap((rank, row) =>
     rank.map((piece, col) => {
@@ -49,6 +321,13 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
+    if (game.isGameOver()) return;
+    if (onlineSnapshot && profile) {
+      const playerToMove = game.turn() === 'w'
+        ? onlineSnapshot.whitePlayerId
+        : onlineSnapshot.blackPlayerId;
+      if (playerToMove !== profile.id) return;
+    }
     const target = game.get(square as Square);
 
     if (selected) {
@@ -58,6 +337,10 @@
         lastMove = { from: move.from, to: move.to };
         selected = null;
         fen = game.fen();
+        if (onlineGameId) {
+          const uci = move.from + move.to + (move.promotion ?? '');
+          void submitOnlineMove(uci, onlineVersion);
+        }
         return;
       } catch {
         if (target?.color === game.turn()) {
@@ -73,6 +356,13 @@
   }
 
   function resetGame() {
+    liveSocket?.close();
+    liveSocket = null;
+    liveConnected = false;
+    onlineGameId = null;
+    onlineSnapshot = null;
+    onlineVersion = 0;
+    queueMessage = '';
     game.reset();
     selected = null;
     history = [];
@@ -106,9 +396,21 @@
     </a>
     <nav aria-label="Main navigation">
       <a class="active" href="/">Play</a>
+      <a href="/tournaments">Tournaments</a>
       <a href="https://epsilonchess.org">About</a>
     </nav>
-    <div class="connection"><WifiOff size={15} /> <span>Offline preview</span></div>
+    <div class="account-area">
+      {#if authLoading}
+        <span class="account-loading">Loading account…</span>
+      {:else if signedIn}
+        <span class="account-name"><UserRound size={14} /> {profile?.username ?? accountName}</span>
+        <button class="account-button" onclick={() => editingProfile = !editingProfile}>Edit profile</button>
+        <button class="account-button quiet" onclick={openAccount}>Account</button>
+        <button class="account-button quiet" onclick={signOut}>Sign out</button>
+      {:else}
+        <button class="account-button" onclick={openSignIn}>Join / Sign in</button>
+      {/if}
+    </div>
   </header>
 
   <main>
@@ -118,8 +420,35 @@
         <h1>Play with purpose.</h1>
         <p class="subheading">A first look at Epsilon Chess on the web.</p>
       </div>
-      <div class="version">WEB PREVIEW <span>·</span> 0.1.0</div>
+      <div class="version">EPSILON FEDERATION <span>·</span> WEB 0.1.0</div>
     </section>
+
+    {#if signedIn && editingProfile}
+      <section class="profile-editor">
+        <div><strong>Edit federation profile</strong><button class="account-button quiet" onclick={() => editingProfile = false}>Close</button></div>
+        <label for="profile-username">Username</label>
+        <input id="profile-username" bind:value={profileUsername} minlength="3" maxlength="24" pattern="[a-z0-9_]+" />
+        <label for="profile-display-name">Display name</label>
+        <input id="profile-display-name" bind:value={profileDisplayName} maxlength="40" />
+        <label for="profile-country">Country code (optional)</label>
+        <input id="profile-country" bind:value={profileCountryCode} maxlength="2" placeholder="NL" />
+        <label for="profile-bio">Bio</label>
+        <textarea id="profile-bio" bind:value={profileBio} maxlength="160" rows="2"></textarea>
+        <label for="profile-visibility">Profile visibility</label>
+        <select id="profile-visibility" bind:value={profileVisibility}>
+          <option value="public">Public — visible in the federation</option>
+          <option value="private">Private — hidden from public profiles</option>
+        </select>
+        <button class="account-button" onclick={saveProfile}>Save profile</button>
+      </section>
+    {/if}
+    {#if accountError}
+      <p class="account-message" role="status">{accountError}</p>
+    {:else if signedIn && apiConnected}
+      <p class="account-message connected" role="status"><ShieldCheck size={14} /> Signed in to the Epsilon Chess federation as {profile?.username ?? accountName}.</p>
+    {:else if signedIn}
+      <p class="account-message" role="status">Signed in with Clerk. Connecting to Epsilon Chess Online…</p>
+    {/if}
 
     <div class="play-layout">
       <section class="board-column" aria-label="Chess board">
@@ -161,7 +490,7 @@
           <span class="clock">10:00</span>
         </div>
         <div class="board-actions">
-          <button class="secondary" onclick={undoMove} disabled={history.length === 0}><Undo2 size={16} /> Take back</button>
+          <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
           <button class="secondary" onclick={resetGame}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
@@ -172,7 +501,27 @@
           <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
           <span class="status-dot"></span>
         </div>
-        <div class="game-status">{status}</div>
+        <div class="game-status">{onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="matchmaking">
+          <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
+          <label for="queue-pool">Time control</label>
+          <select id="queue-pool" bind:value={queuePool}>
+            <option value="bullet">Bullet · 1+0</option>
+            <option value="blitz">Blitz · 5+0</option>
+            <option value="rapid">Rapid · 10+0</option>
+            <option value="classical">Classical · 30+0</option>
+          </select>
+          <label for="queue-mode">Game type</label>
+          <select id="queue-mode" bind:value={queueMode}>
+            <option value="casual">Casual</option>
+            <option value="rated">Rated</option>
+          </select>
+          <div class="queue-actions">
+            <button class="account-button" onclick={findOpponent} disabled={queueBusy || Boolean(onlineGameId)}>Find opponent</button>
+            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy}>Cancel</button>
+          </div>
+          {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
+        </div>
         <div class="move-section">
           <div class="section-title"><span>MOVE HISTORY</span><span>{history.length} plies</span></div>
           {#if history.length === 0}
@@ -186,8 +535,16 @@
           {/if}
         </div>
         <div class="panel-footer">
-          <div class="engine-label"><span class="engine-dot"></span> RULES AUTHORITY</div>
-          <p>Online games will be validated by Epsilon Engine on the server. This board currently runs as a local preview.</p>
+          <div class="engine-label"><span class="engine-dot"></span> EPSILON FEDERATION</div>
+          <p>Clerk secures your account. Epsilon Chess owns your player profile, games, ratings, matchmaking, and tournaments. Online games are validated by Epsilon Engine on the server.</p>
+          {#if signedIn && ratings.length > 0}
+            <div class="rating-list">
+              <div class="section-title"><span>YOUR RATINGS</span><span>Glicko-2</span></div>
+              {#each ratings as rating (rating.pool)}
+                <div class="rating-row"><span>{rating.pool}</span><strong>{Math.round(rating.rating)}</strong><small>{rating.provisional ? 'Provisional' : 'Established'}</small></div>
+              {/each}
+            </div>
+          {/if}
         </div>
       </aside>
     </div>

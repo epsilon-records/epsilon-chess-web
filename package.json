@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "chess.js": "^1.4.0",
-    "@lucide/svelte": "^1.92.0"
+    "@lucide/svelte": "^1.92.0",
+    "@clerk/clerk-js": "^6.50.4"
   }
 }

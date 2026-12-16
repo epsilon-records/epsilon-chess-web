@@ -104,3 +104,35 @@ footer { display: flex; justify-content: space-between; margin-top: 54px; paddin
   .piece { font-size: clamp(24px, 9vw, 42px); }
   footer { font-size: 8px; gap: 12px; }
 }
+
+.account-area { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+.account-loading, .account-name { display: inline-flex; align-items: center; gap: 7px; color: #a4ada0; font-size: 11px; }
+.account-button { border: 1px solid #53634f; background: #2a3429; color: #e6ecdf; border-radius: 6px; padding: 8px 11px; font-size: 11px; cursor: pointer; }
+.account-button:hover { background: #354333; border-color: #829577; }
+.account-button.quiet { border-color: transparent; background: transparent; color: #a4ada0; }
+.account-message { display: flex; align-items: center; gap: 8px; border: 1px solid #514738; border-radius: 6px; background: #2c2922; color: #d7c19a; padding: 10px 13px; font-size: 12px; margin: -12px 0 24px; }
+.account-message.connected { border-color: #3c513a; background: #222c22; color: #b7c9ae; }
+@media (max-width: 520px) {
+  .account-area { gap: 5px; }
+  .account-name { display: none; }
+  .account-button { padding: 7px 8px; font-size: 10px; }
+}
+
+.matchmaking { padding: 0 22px 22px; border-bottom: 1px solid var(--line); display: grid; gap: 9px; }
+.matchmaking .section-title { margin: 0 0 5px; }
+.matchmaking label { color: #a0a99c; font-size: 10px; }
+.matchmaking select { width: 100%; color: #e2e8dd; background: #252c25; border: 1px solid #3a4439; border-radius: 5px; padding: 9px 10px; font-size: 12px; }
+.queue-actions { display: flex; gap: 8px; align-items: center; margin-top: 5px; }
+.queue-actions button:disabled { opacity: .45; cursor: default; }
+.queue-message { margin: 2px 0 0; color: #b7c9ae; font-size: 11px; line-height: 1.5; }
+
+.rating-list { margin-top: 16px; padding-top: 13px; border-top: 1px solid #3a4439; }
+.rating-list .section-title { margin-bottom: 8px; }
+.rating-row { display: grid; grid-template-columns: 1fr 54px 75px; align-items: center; gap: 8px; padding: 6px 0; color: #a4ada0; font-size: 11px; text-transform: capitalize; }
+.rating-row strong { color: #e2e8dd; text-align: right; font-variant-numeric: tabular-nums; }
+.rating-row small { text-align: right; color: #879183; font-size: 9px; }
+
+.profile-editor { display: grid; gap: 8px; max-width: 520px; padding: 16px; margin: -10px 0 24px; border: 1px solid #3c513a; border-radius: 7px; background: #222822; }
+.profile-editor > div { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; color: #e2e8dd; font-size: 12px; }
+.profile-editor label { color: #a0a99c; font-size: 10px; }
+.profile-editor input, .profile-editor textarea { width: 100%; box-sizing: border-box; border: 1px solid #3a4439; border-radius: 5px; padding: 8px 10px; color: #e2e8dd; background: #252c25; font: inherit; font-size: 12px; }
