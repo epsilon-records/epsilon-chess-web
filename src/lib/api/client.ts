@@ -127,6 +127,10 @@ export class EpsilonChessApi {
     return this.request(`/v1/players/${encodeURIComponent(username)}`);
   }
 
+  getQueueStatus(): Promise<QueueStatus> {
+    return this.request('/v1/matchmaking/queue');
+  }
+
   joinQueue(pool: 'bullet' | 'blitz' | 'rapid' | 'classical', mode: 'casual' | 'rated'): Promise<QueueStatus> {
     return this.request('/v1/matchmaking/queue', {
       method: 'POST',
