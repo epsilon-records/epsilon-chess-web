@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
-  import { PUBLIC_API_BASE_URL, PUBLIC_CLERK_PUBLISHABLE_KEY } from '$env/static/public';
-  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot } from '$lib/api/client';
+  const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
+  const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
+  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot } from '../lib/api/client';
 
   let game = new Chess();
   let clerk: any = null;
