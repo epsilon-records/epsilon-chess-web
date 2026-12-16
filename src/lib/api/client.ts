@@ -4,6 +4,16 @@ export interface PlayerProfile {
   displayName: string;
 }
 
+export interface PlayerRating {
+  pool: 'bullet' | 'blitz' | 'rapid' | 'classical';
+  rating: number;
+  deviation: number;
+  volatility: number;
+  ratedGames: number;
+  provisional: boolean;
+  lastRatedAt: string | null;
+}
+
 export interface PublicPlayerProfile {
   username: string;
   displayName: string;
@@ -188,6 +198,10 @@ export class EpsilonChessApi {
 
   getTournamentPairings(slug: string): Promise<TournamentPairing[]> {
     return this.request(`/v1/tournaments/${encodeURIComponent(slug)}/pairings`);
+  }
+
+  getMyRatings(): Promise<PlayerRating[]> {
+    return this.request('/v1/me/ratings');
   }
 
   getCurrentPlayer(): Promise<PlayerProfile> {
