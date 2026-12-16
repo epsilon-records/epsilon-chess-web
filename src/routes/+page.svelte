@@ -527,6 +527,12 @@
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
+    whiteClockMs = 600_000;
+    blackClockMs = 600_000;
+    clockSyncedAt = Date.now();
+    clockNow = clockSyncedAt;
+    timeoutClaimPending = false;
+    lastTimeoutClaimAt = 0;
     inviteLink = '';
     queueMessage = '';
     game.reset();
