@@ -4,7 +4,7 @@
   import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
   const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
   const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
-  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot } from '../lib/api/client';
+  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot, type PlayerRating } from '../lib/api/client';
 
   let game = new Chess();
   let clerk: any = null;
@@ -13,6 +13,7 @@
   let authLoading = true;
   let accountName = '';
   let profile: PlayerProfile | null = null;
+  let ratings: PlayerRating[] = [];
   let accountError = '';
   let apiConnected = false;
   let queuePool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
@@ -80,6 +81,7 @@
             void loadFederationProfile();
           } else {
             profile = null;
+            ratings = [];
             apiConnected = false;
           }
           authLoading = false;
@@ -93,7 +95,7 @@
     async function loadFederationProfile() {
       if (!api) return;
       try {
-        profile = await api.getCurrentPlayer();
+        [profile, ratings] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings()]);
         apiConnected = true;
         accountError = '';
       } catch (error) {
@@ -487,6 +489,14 @@
         <div class="panel-footer">
           <div class="engine-label"><span class="engine-dot"></span> EPSILON FEDERATION</div>
           <p>Clerk secures your account. Epsilon Chess owns your player profile, games, ratings, matchmaking, and tournaments. Online games are validated by Epsilon Engine on the server.</p>
+          {#if signedIn && ratings.length > 0}
+            <div class="rating-list">
+              <div class="section-title"><span>YOUR RATINGS</span><span>Glicko-2</span></div>
+              {#each ratings as rating (rating.pool)}
+                <div class="rating-row"><span>{rating.pool}</span><strong>{Math.round(rating.rating)}</strong><small>{rating.provisional ? 'Provisional' : 'Established'}</small></div>
+              {/each}
+            </div>
+          {/if}
         </div>
       </aside>
     </div>
