@@ -321,7 +321,7 @@
             {#if pairings.length === 0}<p class="empty">Pairings appear when the tournament starts.</p>{:else}
               <ol class="pairings">
                 {#each pairings as pairing (pairing.id)}
-                  <li><span>R{pairing.roundNumber} · B{pairing.boardNumber}</span><strong>{playerName(pairing.whitePlayerId)}</strong><span>–</span><strong>{playerName(pairing.blackPlayerId)}</strong><b>{pairing.result ?? 'Live'}</b></li>
+                  <li><span>R{pairing.roundNumber} · B{pairing.boardNumber}</span><strong>{playerName(pairing.whitePlayerId)}</strong><span>–</span><strong>{playerName(pairing.blackPlayerId)}</strong><b>{pairing.result ?? 'Live'}</b>{#if pairing.gameId && (pairing.whitePlayerId === profile?.id || pairing.blackPlayerId === profile?.id)}<a class="play-game" href={`/?game=${encodeURIComponent(pairing.gameId)}`}>Play</a>{/if}</li>
                 {/each}
               </ol>
             {/if}
@@ -381,9 +381,9 @@
   .standings li { display: grid; grid-template-columns: 28px 1fr 32px; align-items: center; gap: 8px; padding: 8px; background: #282e28; border-radius: 4px; font-size: 11px; }
   .standings span { color: #899286; }
   .standings b { text-align: right; color: #b7c9ae; }
-  .pairings li { display: grid; grid-template-columns: 55px 1fr 12px 1fr 58px; align-items: center; gap: 6px; padding: 8px; background: #282e28; border-radius: 4px; font-size: 10px; }
+  .pairings li { display: grid; grid-template-columns: 55px 1fr 12px 1fr 58px auto; align-items: center; gap: 6px; padding: 8px; background: #282e28; border-radius: 4px; font-size: 10px; }\n  .play-game { color: #b7c9ae; text-decoration: none; font-weight: 700; }\n  .play-game:hover { text-decoration: underline; }
   .pairings span { color: #899286; }
   .pairings b { text-align: right; color: #b7c9ae; }
   @media (max-width: 820px) { .tournament-layout, .details-grid { grid-template-columns: 1fr; } }
-  @media (max-width: 520px) { .topbar { padding: 0 14px; gap: 16px; } nav { gap: 12px; } nav a { font-size: 11px; } .account span { display: none; } main { padding: 34px 14px; } .tournament-card { flex-wrap: wrap; } .pairings li { grid-template-columns: 42px 1fr 8px 1fr 42px; } }
+  @media (max-width: 520px) { .topbar { padding: 0 14px; gap: 16px; } nav { gap: 12px; } nav a { font-size: 11px; } .account span { display: none; } main { padding: 34px 14px; } .tournament-card { flex-wrap: wrap; } .pairings li { grid-template-columns: 42px 1fr 8px 1fr 42px auto; } }
 </style>
