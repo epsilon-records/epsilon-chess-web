@@ -17,5 +17,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - run: npx svelte-kit sync
       - run: npm run check
       - run: npm run build
