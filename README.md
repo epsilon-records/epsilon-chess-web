@@ -9,11 +9,11 @@ The browser client for Epsilon Chess, built with **SvelteKit, Svelte 5, and Type
 - **Chess rules:** Epsilon Engine on the server. The browser may use `chess.js` for local interaction and previews, but server responses remain authoritative for online games.
 - **Deployment target:** `play.epsilonchess.org`.
 
-The client does not persist access tokens. The API client accepts a short-lived OIDC access-token provider so the identity provider can be integrated without coupling the UI to a specific vendor.
+Clerk authenticates Epsilon Chess accounts. The browser requests short-lived session JWTs from Clerk using the `epsilon-chess-online` JWT template and sends them as bearer tokens to the Rust API. Tokens remain in Clerk-managed in-memory/session handling; the app does not write tokens to localStorage.
 
 ## Current status
 
-The initial UI is a responsive local-board preview. The typed HTTP client is prepared for the authenticated game-session API currently under development in the online repository. Online sign-in and live multiplayer are not enabled yet.
+The browser client includes Clerk sign-in, Epsilon federation profile bootstrap, a local preview board, and Epsilon matchmaking controls. Matchmaking and games are served by the Rust backend; game snapshots are polled until authenticated WebSocket events are delivered. The backend must be deployed and configured before online play is available.
 
 ## Development
 
@@ -32,7 +32,7 @@ npm run check
 npm run build
 ```
 
-Set `PUBLIC_API_BASE_URL` to the Rust service URL when running against a local or deployed backend. The backend must allow the web origin through its CORS policy before browser requests can be made.
+Set `PUBLIC_API_BASE_URL` and `PUBLIC_CLERK_PUBLISHABLE_KEY` in the local environment and Netlify deployment. Configure a Clerk JWT template named `epsilon-chess-online` with `aud: "epsilon-chess-online"`. Configure the backend's Clerk issuer, JWKS URL, audience, allowed `azp` origins, and CORS origins. The Clerk secret key is not required in the browser and must never be exposed as a public environment variable.
 
 ## API boundary
 
@@ -44,3 +44,10 @@ The typed client targets these authenticated endpoints:
 - `POST /v1/games/{gameId}/moves`
 
 Game creation and move submission follow the contract documented in the online service. Move commands carry a UUID command ID and expected game version; retries must reuse the same command ID. The server validates moves, clocks, and results.
+
+## Federation behavior
+
+- Clerk owns authentication and session management only.
+- Epsilon's Rust API owns player profiles, usernames, matchmaking, games, and ratings.
+- The web app never contacts Lichess or Chess.com.
+- Matchmaking queues by pool and casual/rated mode; the backend currently starts bullet 1+0, blitz 5+0, rapid 10+0, and classical 30+0 games.
