@@ -9,6 +9,7 @@
     type TournamentEntry,
     type TournamentPairing
   } from '../../lib/api/client';
+  import { loadClerkUi } from '../../lib/clerk-ui';
 
   let clerk: any = null;
   let api: EpsilonChessApi | null = null;
@@ -39,7 +40,8 @@
         if (PUBLIC_CLERK_PUBLISHABLE_KEY) {
           const { Clerk } = await import('@clerk/clerk-js');
           const instance = new Clerk(PUBLIC_CLERK_PUBLISHABLE_KEY);
-          await instance.load();
+          const ClerkUI = await loadClerkUi(PUBLIC_CLERK_PUBLISHABLE_KEY);
+          await instance.load({ ui: { ClerkUI } });
           if (disposed) return;
           clerk = instance;
           signedIn = Boolean(instance.user);
