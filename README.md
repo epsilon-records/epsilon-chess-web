@@ -17,7 +17,7 @@ The initial UI is a responsive local-board preview. The typed HTTP client is pre
 
 ## Development
 
-Requirements: Node.js 20+ and npm.
+Requirements: Node.js 22.17+ and npm.
 
 ```sh
 npm install
