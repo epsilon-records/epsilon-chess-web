@@ -13,7 +13,7 @@ Clerk authenticates Epsilon Chess accounts. The browser requests short-lived ses
 
 ## Current status
 
-The browser client includes Clerk sign-in, Epsilon federation profile editing and privacy controls, Glicko-2 rating summaries, a local preview board, Epsilon matchmaking, authenticated WebSocket updates with polling fallback, and a tournament listing/hosting page. Matchmaking, authoritative games, ratings, pairings, and standings are served by the Rust backend. The backend must be deployed and configured before online play is available.
+The browser client includes Clerk sign-in, Epsilon federation profile editing and privacy controls, Glicko-2 rating summaries, a local preview board, Epsilon matchmaking, authenticated WebSocket updates with polling fallback, a tournament listing/hosting page, and a read-only PGN/FEN replay page at `/share`. Matchmaking, authoritative games, ratings, pairings, and standings are served by the Rust backend. The backend must be deployed and configured before online play is available.
 
 ## Development
 
