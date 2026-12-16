@@ -279,7 +279,7 @@
     inviteBusy = true;
     try {
       await api.revokeInvitation(onlineGameId);
-      resetGame();
+      resetGame(true);
       inviteLink = '';
       queueMessage = 'Invitation revoked.';
     } catch (error) {
@@ -451,7 +451,10 @@
     if (target?.color === game.turn()) selected = square;
   }
 
-  function resetGame() {
+  function resetGame(skipInvitationRevoke = false) {
+    if (!skipInvitationRevoke && api && onlineGameId && onlineSnapshot?.status === 'waiting') {
+      void api.revokeInvitation(onlineGameId).catch(() => {});
+    }
     liveSocket?.close();
     liveSocket = null;
     liveConnected = false;
