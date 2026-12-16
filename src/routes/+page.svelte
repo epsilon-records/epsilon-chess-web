@@ -687,7 +687,7 @@
             <option value="rated">Rated</option>
           </select>
           <p class="mode-note">
-            {#if queueMode === 'rated'}
+            {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
               Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
             {:else}
               Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
