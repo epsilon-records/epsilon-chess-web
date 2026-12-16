@@ -19,6 +19,7 @@
   let profileDisplayName = '';
   let profileCountryCode = '';
   let profileBio = '';
+  let profileVisibility: 'public' | 'private' = 'public';
   let accountError = '';
   let apiConnected = false;
   let queuePool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
@@ -105,6 +106,7 @@
         profileDisplayName = profile.displayName;
         profileCountryCode = profile.countryCode ?? '';
         profileBio = profile.bio;
+        profileVisibility = profile.profileVisibility;
         apiConnected = true;
         accountError = '';
       } catch (error) {
@@ -272,7 +274,8 @@
         username: profileUsername,
         displayName: profileDisplayName,
         countryCode: profileCountryCode || undefined,
-        bio: profileBio
+        bio: profileBio,
+        profileVisibility
       });
       editingProfile = false;
       accountError = '';
@@ -431,6 +434,11 @@
         <input id="profile-country" bind:value={profileCountryCode} maxlength="2" placeholder="NL" />
         <label for="profile-bio">Bio</label>
         <textarea id="profile-bio" bind:value={profileBio} maxlength="160" rows="2"></textarea>
+        <label for="profile-visibility">Profile visibility</label>
+        <select id="profile-visibility" bind:value={profileVisibility}>
+          <option value="public">Public — visible in the federation</option>
+          <option value="private">Private — hidden from public profiles</option>
+        </select>
         <button class="account-button" onclick={saveProfile}>Save profile</button>
       </section>
     {/if}
