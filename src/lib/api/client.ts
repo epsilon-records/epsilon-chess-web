@@ -4,6 +4,7 @@ export interface PlayerProfile {
   displayName: string;
   countryCode: string | null;
   bio: string;
+  profileVisibility: 'public' | 'private';
 }
 
 export interface PlayerRating {
@@ -215,6 +216,7 @@ export class EpsilonChessApi {
     displayName?: string;
     countryCode?: string;
     bio?: string;
+    profileVisibility?: 'public' | 'private';
   }): Promise<PlayerProfile> {
     return this.request('/v1/me/profile', {
       method: 'PATCH',
