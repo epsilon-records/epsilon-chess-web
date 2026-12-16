@@ -3,7 +3,7 @@
   import { Chess, type Square } from 'chess.js';
   import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
   import { PUBLIC_API_BASE_URL, PUBLIC_CLERK_PUBLISHABLE_KEY } from '$env/static/public';
-  import { EpsilonChessApi, type PlayerProfile } from '$lib/api/client';
+  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot } from '$lib/api/client';
 
   let game = new Chess();
   let clerk: any = null;
@@ -14,6 +14,13 @@
   let profile: PlayerProfile | null = null;
   let accountError = '';
   let apiConnected = false;
+  let queuePool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
+  let queueMode: 'casual' | 'rated' = 'casual';
+  let queueMessage = '';
+  let queueBusy = false;
+  let onlineGameId: string | null = null;
+  let onlineVersion = 0;
+  let onlineSnapshot: GameSnapshot | null = null;
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
   const glyphs: Record<string, string> = {
     wk: '♔', wq: '♕', wr: '♖', wb: '♗', wn: '♘', wp: '♙',
@@ -38,6 +45,9 @@
   onMount(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
+    const pollTimer = window.setInterval(() => {
+      void refreshOnlineState();
+    }, 2000);
 
     async function initializeAuth() {
       if (!PUBLIC_CLERK_PUBLISHABLE_KEY) {
@@ -92,8 +102,95 @@
     return () => {
       disposed = true;
       unsubscribe?.();
+      window.clearInterval(pollTimer);
     };
   });
+
+  async function refreshOnlineState() {
+    if (!api || !signedIn || queueBusy) return;
+    try {
+      if (onlineGameId) {
+        const snapshot = await api.getGame(onlineGameId);
+        if (snapshot.version !== onlineVersion) applyOnlineSnapshot(snapshot);
+        return;
+      }
+      const queue = await api.getQueueStatus();
+      if (queue.gameId) {
+        onlineGameId = queue.gameId;
+        const snapshot = await api.getGame(queue.gameId);
+        applyOnlineSnapshot(snapshot);
+        queueMessage = 'Matched. Game in progress.';
+      } else if (queue.queued) {
+        queueMessage = 'Searching for an opponent…';
+      } else if (queueMessage.startsWith('Searching')) {
+        queueMessage = '';
+      }
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
+    }
+  }
+
+  function applyOnlineSnapshot(snapshot: GameSnapshot) {
+    onlineSnapshot = snapshot;
+    onlineGameId = snapshot.gameId;
+    onlineVersion = snapshot.version;
+    game.load(snapshot.currentFen);
+    fen = game.fen();
+    history = snapshot.moves.map((move) => move.san);
+    const last = snapshot.moves.at(-1);
+    lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
+    selected = null;
+  }
+
+  async function findOpponent() {
+    if (!api || !signedIn) {
+      openSignIn();
+      return;
+    }
+    queueBusy = true;
+    try {
+      const result = await api.joinQueue(queuePool, queueMode);
+      queueMessage = result.gameId ? 'Opponent found. Loading game…' : 'Searching for an opponent…';
+      if (result.gameId) {
+        const snapshot = await api.getGame(result.gameId);
+        applyOnlineSnapshot(snapshot);
+        queueMessage = 'Matched. Game in progress.';
+      }
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to join matchmaking.';
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function cancelQueue() {
+    if (!api) return;
+    queueBusy = true;
+    try {
+      await api.leaveQueue();
+      queueMessage = 'Matchmaking cancelled.';
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Unable to cancel matchmaking.';
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function submitOnlineMove(uci: string, expectedVersion: number) {
+    if (!api || !onlineGameId) return;
+    try {
+      await api.submitMove(onlineGameId, {
+        commandId: crypto.randomUUID(),
+        expectedVersion,
+        uci
+      });
+      const snapshot = await api.getGame(onlineGameId);
+      applyOnlineSnapshot(snapshot);
+    } catch (error) {
+      queueMessage = error instanceof Error ? error.message : 'Move was not accepted by the server.';
+      await refreshOnlineState();
+    }
+  }
 
   function openSignIn() {
     clerk?.openSignIn();
@@ -132,6 +229,13 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
+    if (game.isGameOver()) return;
+    if (onlineSnapshot && profile) {
+      const playerToMove = game.turn() === 'w'
+        ? onlineSnapshot.whitePlayerId
+        : onlineSnapshot.blackPlayerId;
+      if (playerToMove !== profile.id) return;
+    }
     const target = game.get(square as Square);
 
     if (selected) {
@@ -141,6 +245,10 @@
         lastMove = { from: move.from, to: move.to };
         selected = null;
         fen = game.fen();
+        if (onlineGameId) {
+          const uci = move.from + move.to + (move.promotion ?? '');
+          void submitOnlineMove(uci, onlineVersion);
+        }
         return;
       } catch {
         if (target?.color === game.turn()) {
@@ -156,6 +264,10 @@
   }
 
   function resetGame() {
+    onlineGameId = null;
+    onlineSnapshot = null;
+    onlineVersion = 0;
+    queueMessage = '';
     game.reset();
     selected = null;
     history = [];
@@ -262,7 +374,7 @@
           <span class="clock">10:00</span>
         </div>
         <div class="board-actions">
-          <button class="secondary" onclick={undoMove} disabled={history.length === 0}><Undo2 size={16} /> Take back</button>
+          <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
           <button class="secondary" onclick={resetGame}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
@@ -273,7 +385,27 @@
           <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
           <span class="status-dot"></span>
         </div>
-        <div class="game-status">{status}</div>
+        <div class="game-status">{onlineGameId ? 'Online · ' + status : status}</div>
+        <div class="matchmaking">
+          <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
+          <label for="queue-pool">Time control</label>
+          <select id="queue-pool" bind:value={queuePool}>
+            <option value="bullet">Bullet · 1+0</option>
+            <option value="blitz">Blitz · 5+0</option>
+            <option value="rapid">Rapid · 10+0</option>
+            <option value="classical">Classical · 30+0</option>
+          </select>
+          <label for="queue-mode">Game type</label>
+          <select id="queue-mode" bind:value={queueMode}>
+            <option value="casual">Casual</option>
+            <option value="rated">Rated</option>
+          </select>
+          <div class="queue-actions">
+            <button class="account-button" onclick={findOpponent} disabled={queueBusy || Boolean(onlineGameId)}>Find opponent</button>
+            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy}>Cancel</button>
+          </div>
+          {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
+        </div>
         <div class="move-section">
           <div class="section-title"><span>MOVE HISTORY</span><span>{history.length} plies</span></div>
           {#if history.length === 0}
