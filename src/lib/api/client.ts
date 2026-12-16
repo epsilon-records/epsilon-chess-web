@@ -20,6 +20,44 @@ export interface QueueStatus {
   gameId: string | null;
 }
 
+export interface Tournament {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  format: 'swiss' | 'round_robin';
+  pool: 'bullet' | 'blitz' | 'rapid' | 'classical';
+  mode: 'casual' | 'rated';
+  initialClockMs: number;
+  incrementMs: number;
+  maxPlayers: number;
+  status: string;
+  roundsTotal: number;
+  currentRound: number;
+  startsAt: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface TournamentEntry {
+  playerId: string;
+  username: string;
+  displayName: string;
+  score: number;
+  seed: number | null;
+  status: string;
+}
+
+export interface TournamentPairing {
+  id: string;
+  roundNumber: number;
+  boardNumber: number;
+  whitePlayerId: string;
+  blackPlayerId: string | null;
+  gameId: string | null;
+  result: string | null;
+}
+
 export interface GameMove {
   ply: number;
   playerId: string;
@@ -79,7 +117,7 @@ export class ApiError extends Error {
 export class EpsilonChessApi {
   constructor(
     private readonly baseUrl: string,
-    private readonly getAccessToken: () => Promise<string>
+    private readonly getAccessToken: () => Promise<string | null>
   ) {}
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -89,7 +127,7 @@ export class EpsilonChessApi {
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...init.headers
       }
     });
@@ -106,6 +144,45 @@ export class EpsilonChessApi {
 
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+
+  listTournaments(): Promise<Tournament[]> {
+    return this.request('/v1/tournaments');
+  }
+
+  createTournament(input: {
+    slug: string;
+    name: string;
+    description?: string;
+    format: 'swiss' | 'round_robin';
+    pool: 'bullet' | 'blitz' | 'rapid' | 'classical';
+    mode: 'casual' | 'rated';
+    initialClockMs: number;
+    incrementMs?: number;
+    maxPlayers: number;
+    roundsTotal: number;
+  }): Promise<Tournament> {
+    return this.request('/v1/tournaments', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  joinTournament(tournamentId: string): Promise<void> {
+    return this.request(`/v1/tournaments/${encodeURIComponent(tournamentId)}/join`, { method: 'POST' });
+  }
+
+  startTournament(tournamentId: string): Promise<Tournament> {
+    return this.request(`/v1/tournaments/${encodeURIComponent(tournamentId)}/start`, { method: 'POST' });
+  }
+
+  nextTournamentRound(tournamentId: string): Promise<Tournament> {
+    return this.request(`/v1/tournaments/${encodeURIComponent(tournamentId)}/next-round`, { method: 'POST' });
+  }
+
+  getTournamentEntries(slug: string): Promise<TournamentEntry[]> {
+    return this.request(`/v1/tournaments/${encodeURIComponent(slug)}/entries`);
+  }
+
+  getTournamentPairings(slug: string): Promise<TournamentPairing[]> {
+    return this.request(`/v1/tournaments/${encodeURIComponent(slug)}/pairings`);
   }
 
   getCurrentPlayer(): Promise<PlayerProfile> {
