@@ -250,7 +250,7 @@
           <label for="event-name">Name</label>
           <input id="event-name" bind:value={name} maxlength="100" required />
           <label for="event-slug">URL slug</label>
-          <input id="event-slug" bind:value={slug} pattern="[a-z0-9-]{3,48}" required />
+          <input id="event-slug" bind:value={slug} pattern="^[a-z0-9-]+$" required />
           <label for="event-description">Description</label>
           <textarea id="event-description" bind:value={description} maxlength="2000" rows="3"></textarea>
           <label for="event-format">Format</label>
