@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { PUBLIC_API_BASE_URL, PUBLIC_CLERK_PUBLISHABLE_KEY } from '$env/static/public';
+  const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
+  const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
   import {
     EpsilonChessApi,
     type PlayerProfile,
@@ -32,6 +33,7 @@
 
   onMount(() => {
     let disposed = false;
+    let unsubscribe: (() => void) | undefined;
     async function initialize() {
       try {
         if (PUBLIC_CLERK_PUBLISHABLE_KEY) {
@@ -41,7 +43,7 @@
           if (disposed) return;
           clerk = instance;
           signedIn = Boolean(instance.user);
-          instance.addListener(({ user }) => {
+          unsubscribe = instance.addListener(({ user }) => {
             signedIn = Boolean(user);
             if (user) void loadProfile();
             else profile = null;
@@ -60,7 +62,7 @@
       }
     }
     void initialize();
-    return () => { disposed = true; };
+    return () => { disposed = true; unsubscribe?.(); };
   });
 
   async function loadProfile() {
