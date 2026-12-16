@@ -125,3 +125,9 @@ footer { display: flex; justify-content: space-between; margin-top: 54px; paddin
 .queue-actions { display: flex; gap: 8px; align-items: center; margin-top: 5px; }
 .queue-actions button:disabled { opacity: .45; cursor: default; }
 .queue-message { margin: 2px 0 0; color: #b7c9ae; font-size: 11px; line-height: 1.5; }
+
+.rating-list { margin-top: 16px; padding-top: 13px; border-top: 1px solid #3a4439; }
+.rating-list .section-title { margin-bottom: 8px; }
+.rating-row { display: grid; grid-template-columns: 1fr 54px 75px; align-items: center; gap: 8px; padding: 6px 0; color: #a4ada0; font-size: 11px; text-transform: capitalize; }
+.rating-row strong { color: #e2e8dd; text-align: right; font-variant-numeric: tabular-nums; }
+.rating-row small { text-align: right; color: #879183; font-size: 9px; }
