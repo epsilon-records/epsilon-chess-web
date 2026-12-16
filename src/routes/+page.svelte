@@ -579,7 +579,7 @@
 
         <div class="player-strip">
           <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>You · Local board</span></div>
+          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? 'You · Epsilon player' : 'You · Local board'}</span></div>
           <span class="clock">10:00</span>
         </div>
         <div class="board-actions">
@@ -594,7 +594,7 @@
           <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
           <span class="status-dot"></span>
         </div>
-        <div class="game-status">{onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
         <div class="matchmaking">
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
