@@ -1,4 +1,4 @@
-type ClerkUIConstructor = unknown;
+type ClerkUIConstructor = any;
 
 declare global {
   interface Window {
