@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Chess, type Square } from 'chess.js';
-  import { RotateCcw, Undo2, Wifi, WifiOff } from 'lucide-svelte';
+  import { RotateCcw, Undo2, WifiOff } from 'lucide-svelte';
 
   const game = new Chess();
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -12,10 +12,9 @@
   let fen = game.fen();
   let selected: string | null = null;
   let history: string[] = [];
-  let message = 'White to move';
   let lastMove: { from: string; to: string } | null = null;
 
-  $: board = game.board().flatMap((rank, row) =>
+  $: board = fen ? game.board().flatMap((rank, row) =>
     rank.map((piece, col) => {
       const square = `${files[col]}${8 - row}`;
       return {
@@ -27,15 +26,17 @@
         recent: lastMove?.from === square || lastMove?.to === square
       };
     })
-  );
+  ) : [];
 
-  $: status = game.isCheckmate()
-    ? 'Checkmate'
-    : game.isDraw()
-      ? 'Draw'
-      : game.isCheck()
-        ? 'Check'
-        : game.turn() === 'w' ? 'White to move' : 'Black to move';
+  $: status = fen ? (
+    game.isCheckmate()
+      ? 'Checkmate'
+      : game.isDraw()
+        ? 'Draw'
+        : game.isCheck()
+          ? 'Check'
+          : game.turn() === 'w' ? 'White to move' : 'Black to move'
+  ) : 'White to move';
 
   function chooseSquare(square: string) {
     const target = game.get(square as Square);
@@ -47,7 +48,6 @@
         lastMove = { from: move.from, to: move.to };
         selected = null;
         fen = game.fen();
-        message = game.isCheckmate() ? `Checkmate · ${move.color === 'w' ? 'White' : 'Black'} wins` : status;
         return;
       } catch {
         if (target?.color === game.turn()) {
@@ -68,7 +68,6 @@
     history = [];
     lastMove = null;
     fen = game.fen();
-    message = 'White to move';
   }
 
   function undoMove() {
@@ -78,7 +77,6 @@
     lastMove = null;
     selected = null;
     fen = game.fen();
-    message = status;
   }
 
   function copyFen() {
@@ -133,7 +131,6 @@
                 aria-label={`${cell.square} ${cell.piece || 'empty'}`}
                 onclick={() => chooseSquare(cell.square)}
               >
-                {#if cell.col === undefined}{/if}
                 {#if cell.piece}
                   <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.piece}</span>
                 {/if}
