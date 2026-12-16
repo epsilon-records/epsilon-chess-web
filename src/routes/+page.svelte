@@ -443,14 +443,6 @@
   </header>
 
   <main>
-    <section class="intro">
-      <div>
-        <p class="eyebrow">THE GAME, WITHOUT THE NOISE</p>
-        <h1>Play with purpose.</h1>
-        <p class="subheading">A first look at Epsilon Chess on the web.</p>
-      </div>
-      <div class="version">EPSILON FEDERATION <span>·</span> WEB 0.1.0</div>
-    </section>
 
     {#if signedIn && editingProfile}
       <section class="profile-editor">
