@@ -683,14 +683,14 @@
         <div class="matchmaking">
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
-          <select id="queue-pool" bind:value={queuePool}>
+          <select id="queue-pool" bind:value={queuePool} disabled={Boolean(onlineGameId)}>
             <option value="bullet">Bullet · 1+0</option>
             <option value="blitz">Blitz · 5+0</option>
             <option value="rapid">Rapid · 10+0</option>
             <option value="classical">Classical · 30+0</option>
           </select>
           <label for="queue-mode">Game type</label>
-          <select id="queue-mode" bind:value={queueMode}>
+          <select id="queue-mode" bind:value={queueMode} disabled={Boolean(onlineGameId)}>
             <option value="casual">Casual</option>
             <option value="rated">Rated</option>
           </select>
