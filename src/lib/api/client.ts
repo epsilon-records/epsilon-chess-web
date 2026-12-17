@@ -293,4 +293,10 @@ export class EpsilonChessApi {
       body: JSON.stringify(input)
     });
   }
+
+  claimTimeout(gameId: string): Promise<unknown> {
+    return this.request(`/v1/games/${encodeURIComponent(gameId)}/claim-timeout`, {
+      method: 'POST'
+    });
+  }
 }

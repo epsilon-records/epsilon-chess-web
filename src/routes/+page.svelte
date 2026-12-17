@@ -41,6 +41,12 @@
   let onlineGameId: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
+  let whiteClockMs = 600_000;
+  let blackClockMs = 600_000;
+  let clockSyncedAt = Date.now();
+  let clockNow = Date.now();
+  let timeoutClaimPending = false;
+  let lastTimeoutClaimAt = 0;
   let liveSocket: WebSocket | null = null;
   let liveConnecting = false;
   let liveConnected = false;
@@ -71,6 +77,10 @@
     const pollTimer = window.setInterval(() => {
       void refreshOnlineState();
     }, 2000);
+    const clockTimer = window.setInterval(() => {
+      clockNow = Date.now();
+      void maybeClaimTimeout();
+    }, 250);
 
     async function initializeAuth() {
       if (!PUBLIC_CLERK_PUBLISHABLE_KEY) {
@@ -168,6 +178,7 @@
       disposed = true;
       unsubscribe?.();
       window.clearInterval(pollTimer);
+      window.clearInterval(clockTimer);
       liveSocket?.close();
       liveSocket = null;
     };
@@ -256,12 +267,54 @@
     onlineSnapshot = snapshot;
     onlineGameId = snapshot.gameId;
     onlineVersion = snapshot.version;
+    whiteClockMs = snapshot.whiteClockMs;
+    blackClockMs = snapshot.blackClockMs;
+    clockSyncedAt = Date.now();
+    clockNow = clockSyncedAt;
+    timeoutClaimPending = false;
     game.load(snapshot.currentFen);
     fen = game.fen();
     history = snapshot.moves.map((move) => move.san);
     const last = snapshot.moves.at(-1);
     lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
     selected = null;
+  }
+
+  function remainingClock(color: 'w' | 'b'): number {
+    const base = color === 'w' ? whiteClockMs : blackClockMs;
+    const activeColor = game.fen().split(' ')[1];
+    const running = onlineSnapshot?.status === 'active' && activeColor === color;
+    return Math.max(0, base - (running ? clockNow - clockSyncedAt : 0));
+  }
+
+  function formatClock(color: 'w' | 'b'): string {
+    const seconds = Math.ceil(remainingClock(color) / 1000);
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }
+
+  async function maybeClaimTimeout() {
+    if (!api || !onlineGameId || !onlineSnapshot || onlineSnapshot.status !== 'active' || !profile || timeoutClaimPending) return;
+    const activeColor = game.fen().split(' ')[1];
+    if (activeColor !== 'w' && activeColor !== 'b') return;
+    const activePlayerId = activeColor === 'w' ? onlineSnapshot.whitePlayerId : onlineSnapshot.blackPlayerId;
+    if (!activePlayerId || activePlayerId === profile.id) return;
+    if (remainingClock(activeColor) > 0 || Date.now() - lastTimeoutClaimAt < 1500) return;
+
+    timeoutClaimPending = true;
+    lastTimeoutClaimAt = Date.now();
+    try {
+      await api.claimTimeout(onlineGameId);
+      await refreshOnlineState();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to claim the expired clock.';
+      if (message.includes('game_not_active')) {
+        await refreshOnlineState();
+      } else if (!message.includes('clock_not_expired')) {
+        queueMessage = message;
+      }
+    } finally {
+      timeoutClaimPending = false;
+    }
   }
 
   async function createInvitation() {
@@ -407,19 +460,27 @@
     await clerk?.signOut();
   }
 
-  $: board = fen ? game.board().flatMap((rank, row) =>
-    rank.map((piece, col) => {
-      const square = `${files[col]}${8 - row}`;
-      return {
-        square,
-        piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
-        color: piece?.color,
-        dark: (row + col) % 2 === 1,
-        active: selected === square,
-        recent: lastMove?.from === square || lastMove?.to === square
-      };
-    })
-  ) : [];
+  $: board = fen ? (() => {
+    const blackPerspective = onlineSnapshot?.blackPlayerId === profile?.id;
+    const ranks = game.board();
+    const displayRanks = blackPerspective ? [...ranks].reverse() : ranks;
+    return displayRanks.flatMap((rank, row) => {
+      const displayFiles = blackPerspective ? [...rank].reverse() : rank;
+      return displayFiles.map((piece, col) => {
+        const square = blackPerspective
+          ? `${files[7 - col]}${row + 1}`
+          : `${files[col]}${8 - row}`;
+        return {
+          square,
+          piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
+          color: piece?.color,
+          dark: (row + col) % 2 === 1,
+          active: selected === square,
+          recent: lastMove?.from === square || lastMove?.to === square
+        };
+      });
+    });
+  })() : [];
 
   $: status = fen ? (
     game.isCheckmate()
@@ -476,6 +537,12 @@
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
+    whiteClockMs = 600_000;
+    blackClockMs = 600_000;
+    clockSyncedAt = Date.now();
+    clockNow = clockSyncedAt;
+    timeoutClaimPending = false;
+    lastTimeoutClaimAt = 0;
     inviteLink = '';
     queueMessage = '';
     game.reset();
@@ -565,8 +632,8 @@
       <section class="board-column" aria-label="Chess board">
         <div class="player-strip opponent">
           <div class="avatar black">♟</div>
-          <div class="player-info"><strong>Black</strong><span>Opponent</span></div>
-          <span class="clock">10:00</span>
+          <div class="player-info"><strong>Black</strong><span>{onlineSnapshot ? onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'Opponent'}</span></div>
+          <span class="clock">{formatClock("b")}</span>
         </div>
 
         <div class="board-frame">
@@ -597,36 +664,43 @@
 
         <div class="player-strip">
           <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? 'You · Epsilon player' : 'You · Local board'}</span></div>
-          <span class="clock">10:00</span>
+          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'You · Local board'}</span></div>
+          <span class="clock">{formatClock("w")}</span>
         </div>
         <div class="board-actions">
           <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
-          <button class="secondary" onclick={() => resetGame()}><RotateCcw size={16} /> New game</button>
+          <button class="secondary" onclick={() => resetGame()} disabled={Boolean(onlineGameId)}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
       </section>
 
       <aside class="side-panel">
         <div class="panel-heading">
-          <div><p class="eyebrow">CURRENT GAME</p><h2>Casual</h2></div>
+          <div><p class="eyebrow">CURRENT GAME</p><h2>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'Local game'}</h2></div>
           <span class="status-dot"></span>
         </div>
         <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
         <div class="matchmaking">
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
-          <select id="queue-pool" bind:value={queuePool}>
+          <select id="queue-pool" bind:value={queuePool} disabled={Boolean(onlineGameId)}>
             <option value="bullet">Bullet · 1+0</option>
             <option value="blitz">Blitz · 5+0</option>
             <option value="rapid">Rapid · 10+0</option>
             <option value="classical">Classical · 30+0</option>
           </select>
           <label for="queue-mode">Game type</label>
-          <select id="queue-mode" bind:value={queueMode}>
+          <select id="queue-mode" bind:value={queueMode} disabled={Boolean(onlineGameId)}>
             <option value="casual">Casual</option>
             <option value="rated">Rated</option>
           </select>
+          <p class="mode-note">
+            {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
+              Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+            {:else}
+              Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+            {/if}
+          </p>
           <div class="queue-actions">
             <button class="account-button" onclick={findOpponent} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Find opponent</button>
             <button class="account-button quiet" onclick={createInvitation} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Invite a friend</button>

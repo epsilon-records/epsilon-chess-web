@@ -51,3 +51,6 @@ Game creation and move submission follow the contract documented in the online s
 - Epsilon's Rust API owns player profiles, usernames, matchmaking, games, and ratings.
 - The web app never contacts Lichess or Chess.com.
 - Matchmaking queues by pool and casual/rated mode; the backend currently starts bullet 1+0, blitz 5+0, rapid 10+0, and classical 30+0 games.
+
+
+Ranked games update Glicko-2 ratings; casual games do not. Online games disable takebacks and hints. Disconnects do not pause clocks: remaining time is calculated by the server, and the connected opponent can claim a timeout after the active clock expires.
