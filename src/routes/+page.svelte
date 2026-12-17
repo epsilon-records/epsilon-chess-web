@@ -1,6 +1,6 @@
 <script lang="ts">
   import stockfishUrl from 'stockfish.js/stockfish.js?url';
-  import { analyze, reviewAllowed, symbols, type Frame } from '../lib/quality';
+  import { analyze, duplicateReview, reviewAllowed, symbols, type Frame } from '../lib/quality';
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
@@ -325,7 +325,8 @@
   }
 
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
-    if (onlineGameId === snapshot.gameId && snapshot.version < onlineVersion) return;
+    if (onlineGameId === snapshot.gameId &&
+        (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot))) return;
     if (onlineGameId !== snapshot.gameId || snapshot.status !== 'active') premove = null;
     const queued = premove;
     onlineSnapshot = snapshot;
@@ -892,6 +893,9 @@
                       <strong>{history[ply] ?? ''}</strong>
                     {/if}
                   {/each}
+                  {#if badge && Math.floor(index / 2) === i}
+                    <div class="move-explanation">{history[index]} · {badge.explanation}</div>
+                  {/if}
                 </li>
               {/each}
             </ol>

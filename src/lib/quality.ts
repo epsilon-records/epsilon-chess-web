@@ -11,6 +11,14 @@ export function reviewAllowed(id: string | null, snapshot: { gameId: string; sta
   return id === null ? snapshot === null : snapshot?.gameId === id && snapshot.status === 'completed';
 }
 
+type VersionedGame = { gameId: string; version: number; status: string };
+
+// Socket and polling responses can deliver the same terminal version twice.
+export function duplicateReview(previous: VersionedGame | null, next: VersionedGame) {
+  return previous?.status === 'completed' && next.status === 'completed' &&
+    previous.gameId === next.gameId && previous.version === next.version;
+}
+
 type Score = { kind: 'cp' | 'mate'; value: number };
 
 // UCI MultiPV scores already use the root mover's perspective, including Black.

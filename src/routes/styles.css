@@ -224,3 +224,4 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .analysis-toggle input { width: auto; height: auto; }
 .review-move { background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; }
 .review-move:hover, .review-move[aria-current] { text-decoration: underline; }
+.move-explanation { grid-column: 1 / -1; margin-top: 6px; line-height: 1.5; }

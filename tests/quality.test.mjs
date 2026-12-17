@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from 'chess.js';
-import { analyze, classify, comparison, reviewAllowed } from '../src/lib/quality.ts';
+import { analyze, classify, comparison, duplicateReview, reviewAllowed } from '../src/lib/quality.ts';
 
 function score(value) {
   return typeof value === 'number' ? { kind: 'cp', value }
@@ -70,4 +70,14 @@ test('raw ties, only saves and verified queen sacrifice match macOS criteria', (
   assert.equal(evaluate(new Chess(), 'e2e4', 'cp 0'), 'Best');
   assert.equal(evaluate(new Chess(), 'e2e4', 'mate -2'), 'Great');
   assert.equal(evaluate(new Chess('5r1k/6pp/7N/3Q4/8/8/8/K7 w - - 0 1'), 'd5g8', 'cp -1'), 'Brilliant');
+});
+
+test('repeat terminal snapshot preserves review without masking transitions', () => {
+  const done = { gameId: 'game', status: 'completed', version: 42 };
+  assert.equal(duplicateReview(done, { ...done }), true);
+  assert.equal(duplicateReview(null, done), false);
+  assert.equal(duplicateReview({ ...done, status: 'active' }, done), false);
+  assert.equal(duplicateReview(done, { ...done, status: 'active' }), false);
+  assert.equal(duplicateReview(done, { ...done, gameId: 'other' }), false);
+  assert.equal(duplicateReview(done, { ...done, version: 43 }), false);
 });

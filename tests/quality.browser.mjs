@@ -27,11 +27,14 @@ try {
   await square('e5').locator('.quality').waitFor();
   await page.locator('.review-move').first().click();
   assert.equal(await badge.innerText(), symbol);
+  const explanation = page.locator('.move-explanation');
+  assert.equal(await explanation.innerText(), 'e4 · ' + await page.locator('.quality-note').innerText());
+  assert.ok(await explanation.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
   await page.getByText('Return to latest move').click();
   await page.getByText('Take back', {exact:true}).click();
   assert.equal(await badge.innerText(), symbol);
   await toggle.uncheck();
-  assert.equal(await page.locator('.quality').count(), 0);
+  assert.equal(await page.locator('.quality, .move-explanation').count(), 0);
   await toggle.check();
   await page.getByText('New game', {exact:true}).click();
   assert.equal(await page.locator('.quality, .review-move').count(), 0);
