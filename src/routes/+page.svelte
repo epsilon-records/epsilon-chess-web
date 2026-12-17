@@ -217,7 +217,7 @@
           if (message.type === 'snapshot' || message.type === 'event') {
             const snapshot = await api?.getGame(gameId);
             if (snapshot && liveSocket === socket && onlineGameId === gameId) {
-              applyOnlineSnapshot(snapshot);
+              if (snapshot.version !== onlineVersion || snapshot.status !== onlineSnapshot?.status) applyOnlineSnapshot(snapshot);
               if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
             }
           }
