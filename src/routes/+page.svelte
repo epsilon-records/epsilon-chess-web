@@ -12,7 +12,7 @@
       return '';
     }
   })();
-  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot, type PlayerRating } from '../lib/api/client';
+  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot, type PlayerRating, type RatingHistoryEvent } from '../lib/api/client';
   import { ui } from '@clerk/ui';
 
   let game = new Chess();
@@ -23,6 +23,8 @@
   let accountName = '';
   let profile: PlayerProfile | null = null;
   let ratings: PlayerRating[] = [];
+  let ratingHistory: RatingHistoryEvent[] = [];
+  let selectedRatingPool: 'bullet' | 'blitz' | 'rapid' | 'classical' = 'blitz';
   let editingProfile = false;
   let profileUsername = '';
   let profileDisplayName = '';
@@ -113,6 +115,7 @@
           } else {
             profile = null;
             ratings = [];
+            ratingHistory = [];
             apiConnected = false;
           }
           authLoading = false;
@@ -127,7 +130,8 @@
     async function loadFederationProfile() {
       if (!api) return;
       try {
-        [profile, ratings] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings()]);
+        [profile, ratings, ratingHistory] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
+        if (ratings.length && !ratings.some((rating) => rating.pool === selectedRatingPool)) selectedRatingPool = ratings[0].pool;
         profileUsername = profile.username;
         profileDisplayName = profile.displayName;
         profileCountryCode = profile.countryCode ?? '';
@@ -278,6 +282,26 @@
     const last = snapshot.moves.at(-1);
     lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
     selected = null;
+  }
+
+  $: selectedRatingHistory = ratingHistory.filter((event) => event.pool === selectedRatingPool);
+  $: ratingChartBounds = (() => {
+    const values = selectedRatingHistory.flatMap((event) => [event.ratingBefore, event.ratingAfter]);
+    if (values.length === 0) return { min: 1400, max: 1600 };
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const padding = Math.max(25, (max - min) * 0.15);
+    return { min: Math.floor((min - padding) / 10) * 10, max: Math.ceil((max + padding) / 10) * 10 };
+  })();
+  $: ratingChartPoints = selectedRatingHistory.map((event, index) => ({
+    x: selectedRatingHistory.length === 1 ? 320 : 18 + index * 604 / (selectedRatingHistory.length - 1),
+    y: 180 - ((event.ratingAfter - ratingChartBounds.min) / Math.max(1, ratingChartBounds.max - ratingChartBounds.min)) * 150,
+    rating: event.ratingAfter
+  }));
+  $: ratingChartLine = ratingChartPoints.map((point) => point.x + ',' + point.y).join(' ');
+
+  function formatRatingDate(value: string): string {
+    return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
   function remainingClock(color: 'w' | 'b'): number {
@@ -732,12 +756,48 @@
         <div class="panel-footer">
           <div class="engine-label"><span class="engine-dot"></span> EPSILON FEDERATION</div>
           <p>Clerk secures your account. Epsilon Chess owns your player profile, games, ratings, matchmaking, and tournaments. Online games are validated by Epsilon Engine on the server.</p>
-          {#if signedIn && ratings.length > 0}
+          {#if signedIn}
             <div class="rating-list">
               <div class="section-title"><span>YOUR RATINGS</span><span>Glicko-2</span></div>
-              {#each ratings as rating (rating.pool)}
-                <div class="rating-row"><span>{rating.pool}</span><strong>{Math.round(rating.rating)}</strong><small>{rating.provisional ? 'Provisional' : 'Established'}</small></div>
-              {/each}
+              {#if ratings.length === 0}
+                <p class="empty-state">No rated games yet. Your separate time-control ratings will appear after your first rated result.</p>
+              {:else}
+                {#each ratings as rating (rating.pool)}
+                  <div class="rating-row"><span>{rating.pool}</span><strong>{Math.round(rating.rating)}</strong><small>{rating.provisional ? 'Provisional' : 'Established'} · RD ±{Math.round(rating.deviation)}</small></div>
+                {/each}
+              {/if}
+              <div class="rating-history">
+                <div class="rating-history-heading">
+                  <div><strong>Rating history</strong><small>Glicko-2 · separate from engine Elo</small></div>
+                  <select aria-label="Rating history time control" bind:value={selectedRatingPool}>
+                    <option value="bullet">Bullet</option>
+                    <option value="blitz">Blitz</option>
+                    <option value="rapid">Rapid</option>
+                    <option value="classical">Classical</option>
+                  </select>
+                </div>
+                {#if selectedRatingHistory.length === 0}
+                  <p class="empty-state">No {selectedRatingPool} rating history yet.</p>
+                {:else}
+                  <svg class="rating-chart" viewBox="0 0 640 220" role="img" aria-label={selectedRatingPool + ' Glicko-2 rating history'}>
+                    <line x1="18" y1="30" x2="622" y2="30" />
+                    <line x1="18" y1="180" x2="622" y2="180" />
+                    <text x="18" y="20">{ratingChartBounds.max}</text>
+                    <text x="18" y="205">{ratingChartBounds.min}</text>
+                    {#if ratingChartPoints.length > 1}
+                      <polyline points={ratingChartLine} />
+                    {/if}
+                    {#each ratingChartPoints as point, i}
+                      <circle cx={point.x} cy={point.y} r="4"><title>{point.rating}</title></circle>
+                    {/each}
+                  </svg>
+                  <ol class="rating-history-events">
+                    {#each [...selectedRatingHistory].reverse().slice(0, 5) as event (event.gameId)}
+                      <li><span>{formatRatingDate(event.createdAt)}</span><strong>{event.ratingAfter}</strong><b class:positive={event.delta > 0} class:negative={event.delta < 0}>{event.delta > 0 ? '+' : ''}{event.delta}</b></li>
+                    {/each}
+                  </ol>
+                {/if}
+              </div>
             </div>
           {/if}
         </div>
