@@ -54,3 +54,5 @@ Game creation and move submission follow the contract documented in the online s
 
 
 Ranked games update Glicko-2 ratings; casual games do not. Online games disable takebacks and hints. Disconnects do not pause clocks: remaining time is calculated by the server, and the connected opponent can claim a timeout after the active clock expires.
+
+The player panel shows separate Glicko-2 ratings by time-control pool, including provisional status and rating deviation (RD). The rating-history chart plots immutable per-game rating changes for the selected pool. These federation ratings are distinct from Epsilon Engine strength/Elo benchmarks.
