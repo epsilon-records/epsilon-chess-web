@@ -20,13 +20,15 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "svelte": "^5.57.1",
     "svelte-check": "^4.0.0",
+    "playwright-core": "1.66.0",
     "typescript": "^6.0.3",
     "vite": "^8.3.2"
   },
   "dependencies": {
-    "chess.js": "^1.4.0",
-    "@lucide/svelte": "^1.92.0",
     "@clerk/clerk-js": "^6.50.4",
-    "@clerk/ui": "^1.0.0"
+    "@clerk/ui": "^1.0.0",
+    "@lucide/svelte": "^1.92.0",
+    "chess.js": "^1.4.0",
+    "stockfish.js": "10.0.2"
   }
 }

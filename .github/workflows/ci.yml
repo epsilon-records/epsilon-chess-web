@@ -23,3 +23,8 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm run build
+      - name: Test live move quality in Chrome
+        run: |
+          npm run preview -- --host 127.0.0.1 &
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4173/ -o /dev/null
+          node tests/quality.browser.mjs
