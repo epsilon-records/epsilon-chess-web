@@ -9,12 +9,23 @@ export interface PlayerProfile {
 
 export interface PlayerRating {
   pool: 'bullet' | 'blitz' | 'rapid' | 'classical';
+  ratingSystem: string;
   rating: number;
   deviation: number;
   volatility: number;
   ratedGames: number;
   provisional: boolean;
   lastRatedAt: string | null;
+}
+
+export interface RatingHistoryEvent {
+  gameId: string;
+  pool: 'bullet' | 'blitz' | 'rapid' | 'classical';
+  ratingSystem: string;
+  ratingBefore: number;
+  ratingAfter: number;
+  delta: number;
+  createdAt: string;
 }
 
 export interface PublicPlayerProfile {
@@ -211,6 +222,14 @@ export class EpsilonChessApi {
 
   getMyRatings(): Promise<PlayerRating[]> {
     return this.request('/v1/me/ratings');
+  }
+
+  getMyRatingHistory(): Promise<RatingHistoryEvent[]> {
+    return this.request('/v1/me/ratings/history');
+  }
+
+  getPlayerRatingHistory(username: string): Promise<RatingHistoryEvent[]> {
+    return this.request(`/v1/players/${encodeURIComponent(username)}/ratings/history`);
   }
 
   getCurrentPlayer(): Promise<PlayerProfile> {
