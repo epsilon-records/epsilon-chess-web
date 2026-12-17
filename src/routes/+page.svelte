@@ -241,12 +241,24 @@
     }
   }
 
+  async function refreshRatings() {
+    if (!api || !signedIn) return;
+    [ratings, ratingHistory] = await Promise.all([api.getMyRatings(), api.getMyRatingHistory()]);
+    if (ratings.length && !ratings.some((rating) => rating.pool === selectedRatingPool)) {
+      selectedRatingPool = ratings[0].pool;
+    }
+  }
+
   async function refreshOnlineState() {
     if (!api || !signedIn || queueBusy) return;
     try {
       if (onlineGameId) {
+        const previousStatus = onlineSnapshot?.status;
         const snapshot = await api.getGame(onlineGameId);
         if (snapshot.version !== onlineVersion) applyOnlineSnapshot(snapshot);
+        if (previousStatus === 'active' && snapshot.status === 'completed') {
+          await refreshRatings();
+        }
         void connectLive(onlineGameId);
         return;
       }
