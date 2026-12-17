@@ -63,9 +63,11 @@ Enable **Live move quality** on the local board or after an online game complete
 Select a move to review its position and comparison. Return to the latest move to play.
 One browser worker compares all legal moves at depth 5 from the mover's perspective.
 These shallow comparisons can miss tactics. They never select moves or send positions
-to a service. Incomplete searches and timeouts show no badge. Book requires verified opening data and is currently suppressed. Great requires a
+to a service. Forced moves, incomplete searches and timeouts show no badge.
+Book stays hidden until verified opening data is available. Great requires a
 non-losing best move with forced mate against every alternative. Brilliant requires
-a best quiet queen sacrifice where every reply takes the queen and allows mate in one.
+a best non-capturing queen sacrifice scored as mate in two. Every legal reply must
+take the queen and allow mate in one.
 
 The comparison worker is the unmodified stockfish.js 10.0.2 JavaScript build,
 copyright the Stockfish authors and contributors, distributed under GPLv3.

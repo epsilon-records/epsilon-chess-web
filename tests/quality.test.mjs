@@ -12,7 +12,7 @@ test('EPSILON-348 v1 non-best fixtures shared with macOS', () => {
   for (const [best, played, expected] of [
     [0,-10,'Excellent'], [0,-11,'Good'], [0,-30,'Good'], [0,-31,'Inaccuracy'],
     [0,-79,'Inaccuracy'], [0,-80,'Mistake'], [0,-199,'Mistake'], [0,-200,'Blunder'],
-    [1500,1100,'Excellent'], ['M3',900,'Blunder'], [0,'-M2','Blunder'], [0,1,null],
+    [1500,1100,'Excellent'], ['M3',900,'Blunder'], [0,'-M2','Blunder'], [0,1,null], [1100,1500,null], ['M3','M2',null], ['-M2','-M3',null],
     [-1100,-1500,'Excellent'], ['M3','M4','Excellent'], ['M0',0,null]
   ]) {
     assert.equal(classify(score(best), score(played), false, 3)?.label ?? null, expected);
@@ -58,18 +58,44 @@ test('moving on terminates search and ignores late completion and errors', () =>
   worker.onerror();
 });
 
-test('raw ties, only saves and verified queen sacrifice match macOS criteria', () => {
-  function evaluate(root, uci, alternative) {
-    const search = comparison({before:root.fen(), uci});
-    const others = root.moves({verbose:true}).map(m => m.lan).filter(m => m !== uci);
-    const moves = alternative === 'cp 0' ? [...others, uci] : [uci, ...others];
-    moves.forEach((move,i) => search.read('info depth 5 multipv ' + (i+1) +
-      ' score ' + (move === uci ? 'cp 0' : alternative) + ' nodes 10 pv ' + move));
-    return search.finish(moves[0]).label;
+function evaluate(root, uci, played, alternative, first = uci) {
+  const search = comparison({ before: root.fen(), uci });
+  const moves = root.moves({ verbose: true }).map(m => m.lan).filter(m => m !== first);
+  moves.unshift(first);
+  moves.forEach((move, i) => search.read('info depth 5 multipv ' + (i + 1) +
+    ' score ' + (move === uci ? played : alternative) + ' nodes 10 pv ' + move));
+  return search.finish(first)?.label;
+}
+
+test('forced moves publish no badge and never start a worker, two choices allow comparison', () => {
+  const frame = { before: '7k/8/5K2/8/8/8/8/7R b - - 0 1', uci: 'h8g8' };
+  assert.deepEqual(new Chess(frame.before).moves(), ['Kg8']);
+  assert.equal(comparison(frame), undefined);
+  const events = [];
+  analyze(frame, () => events.push('worker'), badge => events.push(badge));
+  assert.deepEqual(events, [undefined]);
+  const two = new Chess('7k/8/4K3/8/8/8/8/7R b - - 0 1');
+  assert.equal(two.moves().length, 2);
+  assert.equal(evaluate(two, frame.uci, 'cp 0', 'cp -1'), 'Best');
+});
+
+test('raw ties, only saves and unverified opening data', () => {
+  const root = new Chess();
+  assert.equal(evaluate(root, 'e2e4', 'cp 0', 'cp 0', 'd2d4'), 'Best');
+  assert.equal(evaluate(root, 'e2e4', 'cp 0', 'mate -2'), 'Great');
+  assert.equal(evaluate(root, 'e2e4', 'cp -1', 'mate -2'), 'Best');
+  assert.equal(evaluate(root, 'e2e4', 'cp 0', 'cp -900'), 'Best');
+  assert.equal(evaluate(root, 'e2e4', 'cp 1100', 'cp 1500'), undefined);
+});
+
+test('Brilliant requires a best positive mate in two and the complete queen sacrifice proof', () => {
+  const root = new Chess('5r1k/6pp/7N/3Q4/8/8/8/K7 w - - 0 1');
+  assert.equal(evaluate(root, 'd5g8', 'mate 2', 'cp -1'), 'Brilliant');
+  for (const score of ['cp 0', 'mate 1', 'mate 3', 'mate -2']) {
+    assert.equal(evaluate(root, 'd5g8', score, score === 'mate -2' ? 'mate -1' : 'cp -1'), 'Best');
   }
-  assert.equal(evaluate(new Chess(), 'e2e4', 'cp 0'), 'Best');
-  assert.equal(evaluate(new Chess(), 'e2e4', 'mate -2'), 'Great');
-  assert.equal(evaluate(new Chess('5r1k/6pp/7N/3Q4/8/8/8/K7 w - - 0 1'), 'd5g8', 'cp -1'), 'Brilliant');
+  assert.equal(evaluate(root, 'd5g8', 'mate 2', 'mate 1', 'd5d6'), 'Excellent');
+  assert.equal(evaluate(new Chess(), 'e2e4', 'mate 2', 'cp 0'), 'Best');
 });
 
 test('repeat terminal snapshot preserves review without masking transitions', () => {

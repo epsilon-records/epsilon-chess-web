@@ -28,9 +28,20 @@ export function points(score: Score) {
   return Math.max(-1000, Math.min(1000, score.value));
 }
 
+// Validate the root ordering before clipping scores for the loss calculation.
+// Shorter wins and longer forced losses are better for the mover.
+function noBetterThan(score: Score, best: Score) {
+  if (!Number.isFinite(points(score)) || !Number.isFinite(points(best))) return false;
+  if (score.kind !== best.kind) return points(score) < points(best);
+  if (score.kind === 'cp') return score.value <= best.value;
+  if (Math.sign(score.value) !== Math.sign(best.value)) return score.value < best.value;
+  return score.value >= best.value;
+}
+
 export function classify(best: Score, played: Score, exact: boolean, depth: number): Badge | undefined {
   const loss = points(best) - points(played);
-  if (!Number.isInteger(depth) || depth < 3 || !Number.isFinite(loss) || loss < 0 || (exact && loss)) return;
+  if (!Number.isInteger(depth) || depth < 3 || !noBetterThan(played, best) ||
+      exact !== (best.kind === played.kind && best.value === played.value)) return;
   const label = exact ? 'Best' : loss <= 10 ? 'Excellent' : loss <= 30 ? 'Good'
     : loss < 80 ? 'Inaccuracy' : loss < 200 ? 'Mistake' : 'Blunder';
   const describe = ({ kind, value }: Score) => kind === 'cp' ? (value / 100).toFixed(2)
@@ -60,7 +71,7 @@ export function forcedQueenSacrifice(frame: Frame) {
 export function comparison(frame: Frame) {
   const root = new Chess(frame.before);
   const legal = new Set(root.moves({ verbose: true }).map(move => move.lan));
-  if (!legal.has(frame.uci)) return;
+  if (legal.size < 2 || !legal.has(frame.uci)) return;
   const scores = new Map<string, Score>();
   let first = '';
   return {
@@ -77,9 +88,9 @@ export function comparison(frame: Frame) {
       if (best !== first || scores.size !== legal.size) return;
       const top = scores.get(best);
       const played = scores.get(frame.uci);
-      if (!top || !played || [...scores.values()].some(score => !(points(score) <= points(top)))) return;
+      if (!top || !played || [...scores.values()].some(score => !noBetterThan(score, top))) return;
       const tied = top.kind === played.kind && top.value === played.value;
-      if (tied && forcedQueenSacrifice(frame)) {
+      if (tied && played.kind === 'mate' && played.value === 2 && forcedQueenSacrifice(frame)) {
         return { label: 'Brilliant' as const, explanation: 'Brilliant · Every reply takes the queen and allows mate in one.' };
       }
       const alternatives = [...scores].filter(([uci]) => uci !== frame.uci);
@@ -108,7 +119,10 @@ export function analyze(frame: Frame, create: () => Worker, publish: (badge: Bad
   const timer = setTimeout(() => finish(), 15000);
   try {
     const search = comparison(frame);
-    if (!search) throw new Error('Invalid comparison');
+    if (!search) {
+      finish();
+      return cancel;
+    }
     worker = create();
     worker.onerror = () => finish();
     worker.onmessage = ({ data }) => {
