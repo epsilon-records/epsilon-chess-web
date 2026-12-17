@@ -198,3 +198,29 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .rating-history-events li b { text-align: right; font-size: 10px; }
 .rating-history-events .positive { color: #a9c99c; }
 .rating-history-events .negative { color: #d89c8f; }
+
+.square { container-type: inline-size; }
+.quality {
+  position: absolute;
+  top: 2%;
+  right: 2%;
+  z-index: 2;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  min-width: 1.8em;
+  height: 1.8em;
+  border-radius: 50%;
+  font: bold clamp(10px, 19cqi, 18px)/1 system-ui;
+  color: #fff;
+  background: #193c32;
+  box-shadow: 0 0 0 1px white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quality { animation: quality-in 160ms ease-out; }
+  @keyframes quality-in { from { opacity: 0; transform: scale(.7); } }
+}
+.analysis-toggle, .quality-note { display: block; font-size: 13px; margin-top: 8px; }
+.analysis-toggle input { width: auto; height: auto; }
+.review-move { background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; }
+.review-move:hover, .review-move[aria-current] { text-decoration: underline; }

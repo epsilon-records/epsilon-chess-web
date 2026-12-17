@@ -56,3 +56,18 @@ Game creation and move submission follow the contract documented in the online s
 Ranked games update Glicko-2 ratings; casual games do not. Online games disable takebacks and hints. Disconnects do not pause clocks: remaining time is calculated by the server, and the connected opponent can claim a timeout after the active clock expires.
 
 The player panel shows separate Glicko-2 ratings by time-control pool, including provisional status and rating deviation (RD). The rating-history chart plots immutable per-game rating changes for the selected pool. These federation ratings are distinct from Epsilon Engine strength/Elo benchmarks.
+
+### Optional move quality
+
+Enable **Live move quality** on the local board or after an online game completes.
+Select a move to review its position and comparison. Return to the latest move to play.
+One browser worker compares all legal moves at depth 5 from the mover's perspective.
+These shallow comparisons can miss tactics. They never select moves or send positions
+to a service. Incomplete searches and timeouts show no badge. Book requires verified opening data and is currently suppressed. Great requires a
+non-losing best move with forced mate against every alternative. Brilliant requires
+a best quiet queen sacrifice where every reply takes the queen and allows mate in one.
+
+The comparison worker is the unmodified stockfish.js 10.0.2 JavaScript build,
+copyright the Stockfish authors and contributors, distributed under GPLv3.
+[Corresponding source and build instructions](https://github.com/niklasf/stockfish.js/tree/e105072e84cf8ee5dd5219e2c5be29c3b8bf8a5a)
+and [license](https://github.com/niklasf/stockfish.js/blob/e105072e84cf8ee5dd5219e2c5be29c3b8bf8a5a/Copying.txt).

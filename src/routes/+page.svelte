@@ -1,4 +1,6 @@
 <script lang="ts">
+  import stockfishUrl from 'stockfish.js/stockfish.js?url';
+  import { analyze, reviewAllowed, symbols, type Frame } from '../lib/quality';
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
@@ -75,6 +77,39 @@
   let history: string[] = [];
   let lastMove: { from: string; to: string } | null = null;
   let board: BoardCell[] = [];
+
+  let frames: Frame[] = [];
+  let review: number | null = null;
+  let enabled = false;
+  let pending = false;
+  let cancelSearch: (() => void) | undefined;
+
+  $: allowed = reviewAllowed(onlineGameId, onlineSnapshot);
+  $: index = allowed && review !== null ? review : frames.length - 1;
+  $: current = allowed ? frames[index] : undefined;
+  $: badge = enabled ? current?.badge : undefined;
+  $: reviewing = allowed && review !== null;
+  $: position = reviewing && current ? new Chess(current.after) : game;
+  $: highlight = current ? { from: current.uci.slice(0, 2), to: current.uci.slice(2, 4) } : lastMove;
+  $: startSearch(enabled && allowed ? current : undefined);
+
+  function startSearch(frame?: Frame) {
+    cancelSearch?.();
+    pending = Boolean(frame && !frame.badge);
+    if (!frame || frame.badge) return;
+    cancelSearch = analyze(frame, () => new Worker(stockfishUrl), result => {
+      pending = false;
+      if (result) {
+        frame.badge = result;
+        frames = [...frames];
+      }
+    });
+  }
+
+  function showMove(i: number) {
+    selected = null;
+    review = i === frames.length - 1 ? null : i;
+  }
 
   onMount(() => {
     let disposed = false;
@@ -184,6 +219,7 @@
 
     void initializeAuth();
     return () => {
+      cancelSearch?.();
       disposed = true;
       unsubscribe?.();
       window.clearInterval(pollTimer);
@@ -302,6 +338,12 @@
     timeoutClaimPending = false;
     game.load(snapshot.currentFen);
     fen = game.fen();
+    review = null;
+    frames = snapshot.status === 'completed' ? snapshot.moves.map((move, i) => ({
+      before: snapshot.moves[i - 1]?.fenAfter ?? snapshot.initialFen,
+      after: move.fenAfter,
+      uci: move.uci
+    })) : [];
     history = snapshot.moves.map((move) => move.san);
     const last = snapshot.moves.at(-1);
     lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
@@ -518,8 +560,8 @@
   }
 
   $: board = fen ? (() => {
-    const blackPerspective = onlineSnapshot?.blackPlayerId === profile?.id;
-    const ranks = game.board();
+    const blackPerspective = onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id;
+    const ranks = position.board();
     const displayRanks = blackPerspective ? [...ranks].reverse() : ranks;
     return displayRanks.flatMap((rank, row) => {
       const displayFiles = blackPerspective ? [...rank].reverse() : rank;
@@ -533,14 +575,14 @@
           color: piece?.color,
           dark: (row + col) % 2 === 1,
           active: selected === square,
-          recent: lastMove?.from === square || lastMove?.to === square
+          recent: highlight?.from === square || highlight?.to === square
         };
       });
     });
   })() : [];
 
   $: status = fen ? (
-    game.isCheckmate()
+    reviewing ? 'Reviewing move ' + (index + 1) : game.isCheckmate()
       ? 'Checkmate'
       : game.isDraw()
         ? 'Draw'
@@ -550,6 +592,7 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
+    if (reviewing) return;
     if (onlineGameId) {
       if (!onlineSnapshot || onlineSnapshot.status !== 'active' || !profile || !signedIn || moveSubmission) return;
       const color = onlineSnapshot.whitePlayerId === profile.id ? 'w'
@@ -589,6 +632,7 @@
     if (selected) {
       try {
         const move = game.move({ from: selected, to: square, promotion: 'q' });
+        frames = [...frames, { before: move.before, after: move.after, uci: move.lan }];
         history = [...history, move.san];
         lastMove = { from: move.from, to: move.to };
         selected = null;
@@ -629,6 +673,8 @@
     queueMessage = '';
     game.reset();
     selected = null;
+    frames = [];
+    review = null;
     history = [];
     lastMove = null;
     fen = game.fen();
@@ -637,6 +683,7 @@
   function undoMove() {
     const move = game.undo();
     if (!move) return;
+    frames = frames.slice(0, -1);
     history = history.slice(0, -1);
     lastMove = null;
     selected = null;
@@ -644,7 +691,7 @@
   }
 
   function copyFen() {
-    void navigator.clipboard?.writeText(fen);
+    void navigator.clipboard?.writeText(position.fen());
   }
 </script>
 
@@ -727,11 +774,17 @@
                 class:selected={cell.active}
                 class:recent={cell.recent}
                 class="square"
-                aria-label={`${cell.square} ${cell.piece || 'empty'}`}
+                aria-label={`${cell.square} ${cell.piece || 'empty'}${badge && highlight?.to === cell.square ? ', ' + badge.label : ''}`}
+                title={highlight?.to === cell.square ? badge?.explanation : undefined}
                 onclick={() => chooseSquare(cell.square)}
               >
                 {#if cell.piece}
                   <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.piece}</span>
+                {/if}
+                {#if badge && highlight?.to === cell.square && cell.piece}
+                  {#key current}
+                    <span class="quality" aria-hidden="true">{symbols[badge.label]}</span>
+                  {/key}
                 {/if}
                 {#if cell.square[0] === 'a'}
                   <span class="rank-label">{cell.square[1]}</span>
@@ -750,10 +803,23 @@
           <span class="clock">{formatClock("w")}</span>
         </div>
         <div class="board-actions">
-          <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
+          <button class="secondary" onclick={undoMove} disabled={reviewing || history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
           <button class="secondary" onclick={() => resetGame()} disabled={Boolean(onlineGameId)}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
+        {#if allowed}
+          <label class="analysis-toggle"><input type="checkbox" bind:checked={enabled} />
+            Live move quality · Stockfish comparison
+          </label>
+          {#if reviewing}
+            <button class="text-action" onclick={() => showMove(frames.length - 1)}>Return to latest move</button>
+          {/if}
+          <div class="quality-note" aria-live="polite">
+            {#if enabled && current}
+              {badge?.explanation ?? (pending ? 'Analyzing…' : 'No reliable comparison available.')}
+            {/if}
+          </div>
+        {/if}
         {#if premove}
           <div class="board-actions" aria-live="polite">
             <span>Premove: {premove.from} → {premove.to}</span>
@@ -812,7 +878,21 @@
           {:else}
             <ol class="move-list">
               {#each Array.from({ length: Math.ceil(history.length / 2) }) as _, i}
-                <li><span>{i + 1}.</span><strong>{history[i * 2] ?? '—'}</strong><strong>{history[i * 2 + 1] ?? ''}</strong></li>
+                <li>
+                  <span>{i + 1}.</span>
+                  {#each [i * 2, i * 2 + 1] as ply}
+                    {@const rating = allowed && enabled ? frames[ply]?.badge : undefined}
+                    {#if history[ply] && allowed}
+                      <button class="review-move" aria-current={index === ply ? 'step' : undefined}
+                        title={rating?.explanation} aria-label={history[ply] + (rating ? ', ' + rating.explanation : '')}
+                        onclick={() => showMove(ply)}>
+                        {history[ply]} {rating ? symbols[rating.label] : ''}
+                      </button>
+                    {:else}
+                      <strong>{history[ply] ?? ''}</strong>
+                    {/if}
+                  {/each}
+                </li>
               {/each}
             </ol>
           {/if}
