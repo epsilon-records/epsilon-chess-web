@@ -2,7 +2,11 @@
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
-  import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
+  import WifiOff from '@lucide/svelte/icons/wifi-off';
+  import UserRound from '@lucide/svelte/icons/user-round';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
   const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
   const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
   const CLERK_FRONTEND_API = (() => {
@@ -217,7 +221,7 @@
           if (message.type === 'snapshot' || message.type === 'event') {
             const snapshot = await api?.getGame(gameId);
             if (snapshot && liveSocket === socket && onlineGameId === gameId) {
-              if (snapshot.version !== onlineVersion || snapshot.status !== onlineSnapshot?.status) applyOnlineSnapshot(snapshot);
+              refreshOnlineSnapshot(snapshot);
               if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
             }
           }
@@ -264,7 +268,7 @@
         const requestedGameId = onlineGameId;
         const snapshot = await api.getGame(requestedGameId);
         if (onlineGameId !== requestedGameId || !signedIn) return;
-        if (snapshot.version !== onlineVersion || snapshot.status !== onlineSnapshot?.status) applyOnlineSnapshot(snapshot);
+        refreshOnlineSnapshot(snapshot);
         if (previousStatus === 'active' && snapshot.status === 'completed') {
           await refreshRatings();
         }
@@ -288,6 +292,23 @@
     }
   }
 
+  function syncClocks(snapshot: GameSnapshot) {
+    whiteClockMs = snapshot.whiteClockMs;
+    blackClockMs = snapshot.blackClockMs;
+    clockSyncedAt = Date.now();
+    clockNow = clockSyncedAt;
+  }
+
+  function refreshOnlineSnapshot(snapshot: GameSnapshot) {
+    // Clocks can advance without a board change. Preserve selections and queued moves.
+    if (snapshot.gameId === onlineGameId && snapshot.version === onlineVersion &&
+        snapshot.status === onlineSnapshot?.status) {
+      if (snapshot.status === 'active') syncClocks(snapshot);
+      return;
+    }
+    applyOnlineSnapshot(snapshot);
+  }
+
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
     if (onlineGameId === snapshot.gameId && snapshot.version < onlineVersion) return;
     if (onlineGameId !== snapshot.gameId || snapshot.status !== 'active') premove = null;
@@ -295,10 +316,7 @@
     onlineSnapshot = snapshot;
     onlineGameId = snapshot.gameId;
     onlineVersion = snapshot.version;
-    whiteClockMs = snapshot.whiteClockMs;
-    blackClockMs = snapshot.blackClockMs;
-    clockSyncedAt = Date.now();
-    clockNow = clockSyncedAt;
+    syncClocks(snapshot);
     timeoutClaimPending = false;
     game.load(snapshot.currentFen);
     fen = game.fen();
@@ -334,15 +352,11 @@
     return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
-  function remainingClock(color: 'w' | 'b'): number {
-    const base = color === 'w' ? whiteClockMs : blackClockMs;
-    const activeColor = game.fen().split(' ')[1];
-    const running = onlineSnapshot?.status === 'active' && activeColor === color;
-    return Math.max(0, base - (running ? clockNow - clockSyncedAt : 0));
-  }
+  $: runningColor = onlineSnapshot?.status === 'active' ? fen.split(' ')[1] : null;
+  $: elapsedMs = clockNow - clockSyncedAt;
 
-  function formatClock(color: 'w' | 'b'): string {
-    const seconds = Math.ceil(remainingClock(color) / 1000);
+  function formatClock(remainingMs: number): string {
+    const seconds = Math.ceil(Math.max(0, remainingMs) / 1000);
     return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   }
 
@@ -352,7 +366,8 @@
     if (activeColor !== 'w' && activeColor !== 'b') return;
     const activePlayerId = activeColor === 'w' ? onlineSnapshot.whitePlayerId : onlineSnapshot.blackPlayerId;
     if (!activePlayerId || activePlayerId === profile.id) return;
-    if (remainingClock(activeColor) > 0 || Date.now() - lastTimeoutClaimAt < 1500) return;
+    const base = activeColor === 'w' ? whiteClockMs : blackClockMs;
+    if (base > clockNow - clockSyncedAt || Date.now() - lastTimeoutClaimAt < 1500) return;
 
     timeoutClaimPending = true;
     lastTimeoutClaimAt = Date.now();
@@ -715,7 +730,7 @@
         <div class="player-strip opponent">
           <div class="avatar black">♟</div>
           <div class="player-info"><strong>Black</strong><span>{onlineSnapshot ? onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'Opponent'}</span></div>
-          <span class="clock">{formatClock("b")}</span>
+          <span class="clock">{formatClock(blackClockMs - (runningColor === "b" ? elapsedMs : 0))}</span>
         </div>
 
         <div class="board-frame">
@@ -747,7 +762,7 @@
         <div class="player-strip">
           <div class="avatar white">♙</div>
           <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'You · Local board'}</span></div>
-          <span class="clock">{formatClock("w")}</span>
+          <span class="clock">{formatClock(whiteClockMs - (runningColor === "w" ? elapsedMs : 0))}</span>
         </div>
         <div class="board-actions">
           <button class="secondary" onclick={undoMove} disabled={history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>

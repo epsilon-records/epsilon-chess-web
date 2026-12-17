@@ -18,12 +18,18 @@ const server = await createServer({
 let browser;
 try {
   await server.listen();
+  // Listening precedes Vite's first SSR transform and dependency optimization.
+  const warmup = await fetch(origin, { signal: AbortSignal.timeout(60000) });
+  assert.equal(warmup.status, 200);
+  assert.match(await warmup.text(), /class="game-status"/);
   browser = await chromium.launch({ channel: 'chrome' });
   const pages = { w: await browser.newPage(), b: await browser.newPage() };
 
   const errors = [];
   for (const [color, page] of Object.entries(pages)) {
+    await page.clock.setFixedTime(new Date('2026-01-01T00:00:00Z'));
     page.setDefaultTimeout(8000);
+    page.setDefaultNavigationTimeout(30000);
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
@@ -93,18 +99,34 @@ try {
     };
 
     for (const page of Object.values(pages)) {
-      await page.goto(origin + '/?game=test&snapshot=' + encodeURIComponent(JSON.stringify(snapshot)));
+      const response = await page.goto(origin + '/?game=test&snapshot=' + encodeURIComponent(JSON.stringify(snapshot)), {
+        waitUntil: 'domcontentloaded'
+      });
+      assert.equal(response.status(), 200);
       await page.locator('.game-status').filter({ hasText: 'Live' }).waitFor();
     }
+    assert.equal(await player.locator('.analysis-toggle, .quality').count(), 0);
     await tap(player, opponentMove);
     assert.equal(await cancel(player).count(), 0);
     await square(player, queued.slice(0, 2)).click();
-    await notify(player, snapshot); // Duplicate snapshot between taps must preserve selection.
+    // A clock correction between taps must preserve the selected source.
+    await notify(player, { ...snapshot, whiteClockMs: 543000, blackClockMs: 484000 });
+    const clocks = player.locator('.clock');
+    assert.deepEqual(await clocks.allTextContents(), ['8:04', '9:03']);
     await square(player, queued.slice(2, 4)).click();
     await cancel(player).waitFor();
+    await notify(player, { ...snapshot, whiteClockMs: 541000, blackClockMs: 482000 });
+    await cancel(player).waitFor();
+    assert.deepEqual(await clocks.allTextContents(), ['8:02', '9:01']);
     snapshot.version--;
     await notify(player, snapshot);
+    assert.deepEqual(await clocks.allTextContents(), ['8:02', '9:01']);
     snapshot.version++;
+    // One second after the correction, only the opponent's clock should run.
+    await player.clock.setFixedTime(new Date(await player.evaluate(() => Date.now()) + 1000));
+    const ticking = turn === 'w' ? ['8:02', '9:00'] : ['8:01', '9:01'];
+    await player.locator('.clock').filter({ hasText: turn === 'w' ? '9:00' : '8:01' }).waitFor();
+    assert.deepEqual(await clocks.allTextContents(), ticking);
     await cancel(player).waitFor();
     if (action === 'cancel') await cancel(player).click();
     if (action === 'disconnect') await player.evaluate(() => window.socket.close());
