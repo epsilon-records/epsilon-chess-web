@@ -20,5 +20,6 @@ jobs:
       - name: Audit dependencies
         run: npm audit
       - run: npx svelte-kit sync
+      - run: npm test
       - run: npm run check
       - run: npm run build
