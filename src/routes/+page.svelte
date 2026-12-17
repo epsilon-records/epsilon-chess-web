@@ -460,19 +460,27 @@
     await clerk?.signOut();
   }
 
-  $: board = fen ? game.board().flatMap((rank, row) =>
-    rank.map((piece, col) => {
-      const square = `${files[col]}${8 - row}`;
-      return {
-        square,
-        piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
-        color: piece?.color,
-        dark: (row + col) % 2 === 1,
-        active: selected === square,
-        recent: lastMove?.from === square || lastMove?.to === square
-      };
-    })
-  ) : [];
+  $: board = fen ? (() => {
+    const blackPerspective = onlineSnapshot?.blackPlayerId === profile?.id;
+    const ranks = game.board();
+    const displayRanks = blackPerspective ? [...ranks].reverse() : ranks;
+    return displayRanks.flatMap((rank, row) => {
+      const displayFiles = blackPerspective ? [...rank].reverse() : rank;
+      return displayFiles.map((piece, col) => {
+        const square = blackPerspective
+          ? `${files[7 - col]}${row + 1}`
+          : `${files[col]}${8 - row}`;
+        return {
+          square,
+          piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
+          color: piece?.color,
+          dark: (row + col) % 2 === 1,
+          active: selected === square,
+          recent: lastMove?.from === square || lastMove?.to === square
+        };
+      });
+    });
+  })() : [];
 
   $: status = fen ? (
     game.isCheckmate()
