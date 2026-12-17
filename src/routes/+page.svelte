@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
+  import { resolvePremove, type QueuedPremove } from '../lib/premove';
   import { RotateCcw, Undo2, WifiOff, UserRound, ShieldCheck } from '@lucide/svelte';
   const PUBLIC_API_BASE_URL = import.meta.env.PUBLIC_API_BASE_URL ?? '';
   const PUBLIC_CLERK_PUBLISHABLE_KEY = import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY ?? '';
@@ -69,6 +70,8 @@
 
   let fen = game.fen();
   let selected: string | null = null;
+  let premove: QueuedPremove | null = null;
+  let moveSubmission: string | null = null;
   let history: string[] = [];
   let lastMove: { from: string; to: string } | null = null;
   let board: BoardCell[] = [];
@@ -114,6 +117,8 @@
             void loadFederationProfile();
           } else {
             profile = null;
+            premove = null;
+            selected = null;
             ratings = [];
             ratingHistory = [];
             apiConnected = false;
@@ -209,19 +214,11 @@
       socket.onmessage = async (event) => {
         try {
           const message = JSON.parse(String(event.data)) as { type?: string; version?: number; fen?: string };
-          if (message.type === 'snapshot' && typeof message.fen === 'string') {
-            if (message.version !== onlineVersion || message.fen !== game.fen()) {
-              game.load(message.fen);
-              fen = game.fen();
-              onlineVersion = message.version ?? onlineVersion;
-              selected = null;
-            }
-            socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
-          } else if (message.type === 'event') {
+          if (message.type === 'snapshot' || message.type === 'event') {
             const snapshot = await api?.getGame(gameId);
-            if (snapshot) {
+            if (snapshot && liveSocket === socket && onlineGameId === gameId) {
               applyOnlineSnapshot(snapshot);
-              socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
+              if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
             }
           }
         } catch {
@@ -229,10 +226,20 @@
         }
       };
       socket.onclose = () => {
-        liveConnected = false;
-        if (liveSocket === socket) liveSocket = null;
+        if (liveSocket === socket) {
+          liveConnected = false;
+          premove = null;
+          selected = null;
+          liveSocket = null;
+        }
       };
-      socket.onerror = () => { liveConnected = false; };
+      socket.onerror = () => {
+        if (liveSocket === socket) {
+          liveConnected = false;
+          premove = null;
+          selected = null;
+        }
+      };
     } catch (error) {
       liveConnected = false;
       queueMessage = error instanceof Error ? error.message : 'Live connection unavailable; polling remains active.';
@@ -254,8 +261,10 @@
     try {
       if (onlineGameId) {
         const previousStatus = onlineSnapshot?.status;
-        const snapshot = await api.getGame(onlineGameId);
-        if (snapshot.version !== onlineVersion) applyOnlineSnapshot(snapshot);
+        const requestedGameId = onlineGameId;
+        const snapshot = await api.getGame(requestedGameId);
+        if (onlineGameId !== requestedGameId || !signedIn) return;
+        if (snapshot.version !== onlineVersion || snapshot.status !== onlineSnapshot?.status) applyOnlineSnapshot(snapshot);
         if (previousStatus === 'active' && snapshot.status === 'completed') {
           await refreshRatings();
         }
@@ -280,6 +289,9 @@
   }
 
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
+    if (onlineGameId === snapshot.gameId && snapshot.version < onlineVersion) return;
+    if (onlineGameId !== snapshot.gameId || snapshot.status !== 'active') premove = null;
+    const queued = premove;
     onlineSnapshot = snapshot;
     onlineGameId = snapshot.gameId;
     onlineVersion = snapshot.version;
@@ -294,6 +306,12 @@
     const last = snapshot.moves.at(-1);
     lastMove = last ? { from: last.uci.slice(0, 2), to: last.uci.slice(2, 4) } : null;
     selected = null;
+    if (queued && snapshot.version > queued.version) {
+      premove = null;
+      const uci = profile && signedIn && liveConnected && !moveSubmission
+        ? resolvePremove(queued, snapshot, profile.id) : null;
+      if (uci) void submitOnlineMove(uci, snapshot.version);
+    }
   }
 
   $: selectedRatingHistory = ratingHistory.filter((event) => event.pool === selectedRatingPool);
@@ -439,18 +457,21 @@
   }
 
   async function submitOnlineMove(uci: string, expectedVersion: number) {
-    if (!api || !onlineGameId) return;
+    if (!api || !onlineGameId || !signedIn || moveSubmission) return;
+    const gameId = onlineGameId;
+    const commandId = crypto.randomUUID();
+    moveSubmission = commandId;
     try {
-      await api.submitMove(onlineGameId, {
-        commandId: crypto.randomUUID(),
-        expectedVersion,
-        uci
-      });
-      const snapshot = await api.getGame(onlineGameId);
-      applyOnlineSnapshot(snapshot);
+      await api.submitMove(gameId, { commandId, expectedVersion, uci });
+      const snapshot = await api.getGame(gameId);
+      if (onlineGameId === gameId && signedIn) applyOnlineSnapshot(snapshot);
     } catch (error) {
-      queueMessage = error instanceof Error ? error.message : 'Move was not accepted by the server.';
-      await refreshOnlineState();
+      if (onlineGameId === gameId) {
+        queueMessage = error instanceof Error ? error.message : 'Move was not accepted by the server.';
+        await refreshOnlineState();
+      }
+    } finally {
+      if (moveSubmission === commandId) moveSubmission = null;
     }
   }
 
@@ -529,13 +550,40 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
-    if (game.isGameOver() || onlineSnapshot?.status === 'waiting') return;
-    if (onlineSnapshot && profile) {
-      const playerToMove = game.turn() === 'w'
-        ? onlineSnapshot.whitePlayerId
-        : onlineSnapshot.blackPlayerId;
-      if (playerToMove !== profile.id) return;
+    if (onlineGameId) {
+      if (!onlineSnapshot || onlineSnapshot.status !== 'active' || !profile || !signedIn || moveSubmission) return;
+      const color = onlineSnapshot.whitePlayerId === profile.id ? 'w'
+        : onlineSnapshot.blackPlayerId === profile.id ? 'b' : null;
+      if (!color) return;
+      const target = game.get(square as Square);
+      if (game.turn() !== color) {
+        if (!liveConnected) return;
+        if (target?.color === color) {
+          selected = selected === square ? null : square;
+          return;
+        }
+        if (selected && game.get(selected as Square)?.color === color) {
+          premove = { gameId: onlineGameId, playerId: profile.id, color, version: onlineVersion,
+            ply: onlineSnapshot.moves.length, from: selected as Square, to: square as Square };
+        }
+        selected = null;
+        return;
+      }
+      if (target?.color === color) {
+        selected = selected === square ? null : square;
+        return;
+      }
+      if (selected) {
+        try {
+          const preview = new Chess(game.fen());
+          const move = preview.move({ from: selected, to: square, promotion: 'q' });
+          void submitOnlineMove(move.from + move.to + (move.promotion ?? ''), onlineVersion);
+        } catch { /* Illegal move: wait for a new selection. */ }
+      }
+      selected = null;
+      return;
     }
+    if (game.isGameOver()) return;
     const target = game.get(square as Square);
 
     if (selected) {
@@ -545,10 +593,6 @@
         lastMove = { from: move.from, to: move.to };
         selected = null;
         fen = game.fen();
-        if (onlineGameId) {
-          const uci = move.from + move.to + (move.promotion ?? '');
-          void submitOnlineMove(uci, onlineVersion);
-        }
         return;
       } catch {
         if (target?.color === game.turn()) {
@@ -570,6 +614,8 @@
     liveSocket?.close();
     liveSocket = null;
     liveConnected = false;
+    premove = null;
+    moveSubmission = null;
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
@@ -708,6 +754,12 @@
           <button class="secondary" onclick={() => resetGame()} disabled={Boolean(onlineGameId)}><RotateCcw size={16} /> New game</button>
           <button class="text-action" onclick={copyFen}>Copy FEN</button>
         </div>
+        {#if premove}
+          <div class="board-actions" aria-live="polite">
+            <span>Premove: {premove.from} → {premove.to}</span>
+            <button class="text-action" onclick={() => { premove = null; selected = null; }}>Cancel premove</button>
+          </div>
+        {/if}
       </section>
 
       <aside class="side-panel">
