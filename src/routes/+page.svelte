@@ -3,6 +3,7 @@
   import { analyze, duplicateReview, reviewAllowed, symbols, type Frame } from '../lib/quality';
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
+  import { localEnding, localPgn, type LocalEnding } from '../lib/localResult';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
   import Commands from '../lib/Commands.svelte';
   import First from '@lucide/svelte/icons/skip-back';
@@ -57,6 +58,12 @@
   let inviteLink = '';
   let inviteProcessed = false;
   let onlineGameId: string | null = null;
+  // The queue may keep returning matched_game_id after the match has ended.
+  const dismissedMatches = new Set<string>();
+  let sessionVersion = 0;
+  let nextPoll = 0;
+  let lastQueueReply = 0;
+  let queueCandidate: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
   const controls = ['Untimed', 'Blitz · 5+0'] as const;
@@ -70,7 +77,7 @@
   let blackClockMs = 600_000;
   let clockSyncedAt = Date.now();
   let clockNow = Date.now();
-  let localOutcome = '';
+  let localOutcome: LocalEnding | null = null;
   let confirmResign: HTMLDialogElement;
   let shareDialog: HTMLDialogElement;
   let shareUrl = '';
@@ -150,9 +157,7 @@
     }).catch(() => { /* Keep play available when the optional opening index is offline. */ });
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
-    const pollTimer = window.setInterval(() => {
-      void refreshOnlineState();
-    }, 2000);
+    const pollTimer = window.setInterval(refreshOnlineState, 2000);
     const clockTimer = window.setInterval(() => {
       if (onlineGameId) clockNow = Date.now();
       else updateBlitz();
@@ -188,6 +193,7 @@
           if (user) {
             void loadFederationProfile();
           } else {
+            sessionVersion++;
             profile = null;
             premove = null;
             selected = null;
@@ -235,8 +241,10 @@
         }
         const gameId = new URLSearchParams(window.location.search).get('game');
         if (gameId && !onlineGameId) {
+          const version = sessionVersion;
           try {
             const snapshot = await api.getGame(gameId);
+            if (!signedIn || version !== sessionVersion || snapshot.gameId !== gameId) return;
             applyOnlineSnapshot(snapshot);
             void connectLive(gameId);
             queueMessage = 'Tournament game loaded.';
@@ -258,6 +266,7 @@
     return () => {
       cancelSearch?.();
       disposed = true;
+      sessionVersion++;
       unsubscribe?.();
       window.clearInterval(pollTimer);
       window.clearInterval(clockTimer);
@@ -272,7 +281,7 @@
     liveConnecting = true;
     try {
       const ticket = await api.createWebSocketTicket();
-      if (gameId !== onlineGameId) return;
+      if (gameId !== onlineGameId || !signedIn) return;
       const endpoint = new URL('/v1/ws', PUBLIC_API_BASE_URL);
       endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
       endpoint.searchParams.set('ticket', ticket.ticket);
@@ -281,6 +290,7 @@
       const socket = new WebSocket(endpoint);
       liveSocket = socket;
       socket.onopen = () => {
+        if (liveSocket !== socket || gameId !== onlineGameId) return;
         liveConnected = true;
         socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
       };
@@ -331,26 +341,40 @@
 
   async function refreshOnlineState() {
     if (!api || !signedIn || queueBusy || inviteBusy) return;
+    const version = sessionVersion;
+    const poll = ++nextPoll;
+    const stale = () => !signedIn || version !== sessionVersion || poll < lastQueueReply;
     try {
       if (onlineSnapshot?.status === 'completed') return;
       if (onlineGameId) {
         const previousStatus = onlineSnapshot?.status;
         const requestedGameId = onlineGameId;
         const snapshot = await api.getGame(requestedGameId);
-        if (onlineGameId !== requestedGameId || !signedIn) return;
+        if (stale() || onlineGameId !== requestedGameId || snapshot.gameId !== requestedGameId) return;
         refreshOnlineSnapshot(snapshot);
         if (previousStatus === 'active' && snapshot.status === 'completed') {
           await refreshRatings();
         }
-        void connectLive(onlineGameId);
+        if (!stale() && snapshot.status !== 'completed') void connectLive(requestedGameId);
         return;
       }
       const queue = await api.getQueueStatus();
+      if (stale()) return;
+      lastQueueReply = poll;
+      queueCandidate = queue.gameId ?? null;
       if (queue.gameId) {
-        onlineGameId = queue.gameId;
+        if (dismissedMatches.has(queue.gameId)) return;
         const snapshot = await api.getGame(queue.gameId);
+        // Another poll can confirm the same match while this request is in flight.
+        if (version !== sessionVersion || !signedIn || queueCandidate !== queue.gameId ||
+            snapshot.gameId !== queue.gameId) return;
+        // Passive discovery must never replace a local board with a historical match.
+        if (snapshot.status === 'completed') {
+          dismissedMatches.add(snapshot.gameId);
+          return;
+        }
         applyOnlineSnapshot(snapshot);
-        void connectLive(queue.gameId);
+        void connectLive(snapshot.gameId);
         queueMessage = 'Matched. Game in progress.';
       } else if (queue.queued) {
         queueMessage = 'Searching for an opponent…';
@@ -358,7 +382,7 @@
         queueMessage = '';
       }
     } catch (error) {
-      queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
+      if (!stale()) queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
     }
   }
 
@@ -384,7 +408,7 @@
         (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot))) return;
     if (onlineGameId !== snapshot.gameId) {
       clearSession();
-      localOutcome = '';
+      localOutcome = null;
       liveSocket?.close();
       liveSocket = null;
       liveConnected = false;
@@ -446,11 +470,7 @@
   $: elapsedMs = Math.max(0, clockNow - clockSyncedAt);
 
   function finishLocal(reason: 'timeout' | 'resign') {
-    const white = game.turn() === 'w';
-    const loser = white ? 'White' : 'Black';
-    localOutcome = reason === 'timeout' ? loser + ' ran out of time'
-      : loser + ' resigned. ' + (white ? 'Black' : 'White') + ' wins.';
-    game.setHeader('Result', white ? '0-1' : '1-0');
+    localOutcome = localEnding(game, reason);
     selected = null;
     confirmResign.close();
   }
@@ -469,7 +489,7 @@
   }
 
   function resign() {
-    if (onlineGameId || reviewing || game.isGameOver() || localOutcome) return;
+    if (!history.length || onlineGameId || reviewing || game.isGameOver() || localOutcome) return;
     const spent = updateBlitz();
     if (localOutcome) return;
     if (game.turn() === 'w') whiteClockMs -= spent;
@@ -513,6 +533,7 @@
       openSignIn();
       return;
     }
+    sessionVersion++;
     inviteBusy = true;
     try {
       const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
@@ -535,6 +556,7 @@
 
   async function revokeInvitation() {
     if (!api || !onlineGameId || onlineSnapshot?.status !== 'waiting') return;
+    sessionVersion++;
     inviteBusy = true;
     try {
       await api.revokeInvitation(onlineGameId);
@@ -563,13 +585,22 @@
       openSignIn();
       return;
     }
+    sessionVersion++;
     queueBusy = true;
     try {
+      const version = sessionVersion;
       const result = await api.joinQueue(queuePool, queueMode);
+      if (!signedIn || version !== sessionVersion) return;
       if (onlineSnapshot?.status === 'completed') resetGame();
+      if (result.gameId && dismissedMatches.has(result.gameId)) {
+        queueMessage = 'Searching for an opponent…';
+        return;
+      }
       queueMessage = result.gameId ? 'Opponent found. Loading game…' : 'Searching for an opponent…';
       if (result.gameId) {
+        const matchVersion = sessionVersion;
         const snapshot = await api.getGame(result.gameId);
+        if (!signedIn || matchVersion !== sessionVersion || snapshot.gameId !== result.gameId) return;
         applyOnlineSnapshot(snapshot);
         void connectLive(result.gameId);
         queueMessage = 'Matched. Game in progress.';
@@ -583,6 +614,7 @@
 
   async function cancelQueue() {
     if (!api) return;
+    sessionVersion++;
     queueBusy = true;
     try {
       await api.leaveQueue();
@@ -665,12 +697,15 @@
   let arrowStart = '';
   let annotations = new Map<string, Marks>();
   $: displayedFen = reviewing ? position.fen() : fen;
-  $: marks = annotations.get(displayedFen) ?? emptyMarks();
+  $: marks = (allowed ? annotations.get(displayedFen) : undefined) ?? emptyMarks();
 
   function clearSession() {
+    sessionVersion++;
+    if (onlineSnapshot?.status === 'completed') dismissedMatches.add(onlineSnapshot.gameId);
     annotations = new Map();
     mode = null;
     arrowStart = noteDraft = shareUrl = '';
+    settings?.close();
     noteEditor?.close();
     shareDialog?.close();
     confirmResign?.close();
@@ -719,7 +754,7 @@
     document.getElementById('queue-pool')?.focus();
   }, disabled:blocked};
   let matchmaking: HTMLDetailsElement;
-  $: copyPgn = {label:'Copy PGN', run: () => void navigator.clipboard?.writeText(game.pgn()), disabled:Boolean(onlineGameId) || !history.length};
+  $: copyPgn = {label:'Copy PGN', run: () => void navigator.clipboard?.writeText(localPgn(game, localOutcome)), disabled:Boolean(onlineGameId) || !history.length};
   const copyPosition = {label:'Copy FEN', run:copyFen};
   $: showCoordinates = {label:'Show Coordinates', checked:coordinates, run: () => coordinates = !coordinates};
   function setControl(control: typeof nextControl) { nextControl = control; }
@@ -730,13 +765,13 @@
   function share(key: 'pgn' | 'fen') {
     if (!allowed || (key === 'pgn' && onlineGameId)) return;
     const url = new URL('/share', window.location.origin);
-    url.hash = new URLSearchParams({[key]: key === 'pgn' ? game.pgn() : position.fen()}).toString();
+    url.hash = new URLSearchParams({[key]: key === 'pgn' ? localPgn(game, localOutcome) : position.fen()}).toString();
     shareUrl = url.href;
     shareDialog.showModal();
   }
 
   $: resignCommand = {label:'Resign…', run: () => confirmResign.showModal(),
-    disabled: Boolean(onlineGameId || reviewing || localOutcome || (fen && game.isGameOver()))};
+    disabled: Boolean(!history.length || onlineGameId || reviewing || localOutcome || (fen && game.isGameOver()))};
   $: menus = {
     File: [local, online, null,
       {label:'Share Game…', run: () => share('pgn'), disabled:copyPgn.disabled},
@@ -788,7 +823,7 @@
   $: status = fen ? (
     reviewing ? index < 0 ? 'Starting position' : 'Reviewing move ' + (index + 1) : completed
       ? 'Game over' + (onlineSnapshot?.result ? ' · ' + onlineSnapshot.result : '')
-      : localOutcome ? localOutcome
+      : localOutcome ? localOutcome.message
       : game.isCheckmate()
       ? 'Checkmate'
       : game.isDraw()
@@ -882,11 +917,11 @@
     liveConnected = false;
     premove = null;
     moveSubmission = null;
+    clearSession();
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
-    clearSession();
-    localOutcome = '';
+    localOutcome = null;
     localControl = nextControl;
     whiteClockMs = blackClockMs = localControl === 'Untimed' ? 600_000 : 300_000;
     clockSyncedAt = Date.now();

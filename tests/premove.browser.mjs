@@ -38,6 +38,9 @@ try {
     });
     await page.addInitScript(color => {
       window.posts = [];
+      window.queueReads = 0;
+      window.gameReads = [];
+      window.matchedId = 'test';
       window.snapshot = JSON.parse(new URLSearchParams(location.search).get('snapshot'));
       const fetch = window.fetch;
       window.fetch = (input, init) => {
@@ -52,13 +55,33 @@ try {
           case '/v1/games/test/moves':
             window.posts.push(JSON.parse(init.body));
             return reply({});
-          case '/v1/games/test': return reply(window.snapshot);
+          case '/v1/matchmaking/queue':
+            window.queueReads++;
+            if (window.delayQueue) return new Promise(resolve => {
+              window.delayQueue = false;
+              window.releaseQueue = () => resolve(Response.json({gameId:'stale'}));
+            });
+            return reply({ gameId: window.matchedId, queued: false });
+          case '/v1/games/test':
+          case '/v1/games/fresh':
+          case '/v1/games/stale': {
+            const id = path.split('/').pop();
+            window.gameReads.push(id);
+            if (id === 'stale') return new Promise(resolve => {
+              window.releaseStale = () => resolve(Response.json({...window.snapshot, status:'active', gameId:id}));
+            });
+            return reply(window.snapshot);
+          }
           default: throw new Error(path);
         }
       };
-      // Only socket events advance the test game.
+      // Poll only when requested so delayed replies and socket events are deterministic.
       const interval = window.setInterval;
-      window.setInterval = (fn, ms, ...args) => ms === 2000 ? 0 : interval(fn, ms, ...args);
+      window.setInterval = (fn, ms, ...args) => {
+        if (ms !== 2000) return interval(fn, ms, ...args);
+        window.poll = fn;
+        return 0;
+      };
       const Socket = window.WebSocket;
       window.WebSocket = class {
         static CONNECTING = 0;
@@ -87,6 +110,55 @@ try {
     }, snapshot);
   }
   const cancel = page => page.getByText('Cancel premove', { exact: true });
+
+  async function testQueueTransitions(page, active) {
+    const button = name => page.getByRole('button',{name,exact:true});
+    const poll = () => page.evaluate(() => window.poll());
+    const gameReads = () => page.evaluate(() => window.gameReads.length);
+    const before = await gameReads();
+    await tap(page,'d2d4');
+    await poll();
+    await poll();
+    assert.equal(await page.evaluate(() => window.queueReads),2);
+    assert.equal(await gameReads(),before,'dismissed match was fetched again');
+    assert.match(await page.locator('.review-move').innerText(),/^d4/);
+
+    // A snapshot requested for an older session must not replace the new local game.
+    await page.evaluate(() => { window.matchedId = 'stale'; window.pendingPoll = window.poll(); });
+    await page.waitForFunction(() => !!window.releaseStale);
+    await button('Game').click();
+    await page.getByRole('menuitem',{name:'Local Two-Player Game'}).click();
+    await page.evaluate(async () => { window.releaseStale(); await window.pendingPoll; });
+    await page.getByText('White to move.',{exact:true}).waitFor();
+
+    await button('Highlight Squares').click();
+    await square(page,'e4').click();
+    await button('Draw Move Arrows').click();
+    await tap(page,'e2e4');
+    await button('Edit Position Note').click();
+    await page.getByRole('dialog').getByRole('textbox').fill('Local note');
+    assert.equal(await page.locator('.marked, .annotations line').count(),2);
+    await page.evaluate(() => { window.delayQueue = true; window.oldQueue = window.poll(); });
+    await page.waitForFunction(() => !!window.releaseQueue);
+    await page.evaluate(snapshot => {
+      window.matchedId = 'fresh';
+      window.snapshot = {...snapshot,gameId:'fresh'};
+    }, active);
+    await poll();
+    await page.locator('.game-status').filter({hasText:'Live'}).waitFor();
+    const reads = await gameReads();
+    await page.evaluate(async () => { window.releaseQueue(); await window.oldQueue; });
+    assert.equal(await gameReads(),reads,'late queue reply must not start another fetch');
+    assert.equal(await page.locator('.marked, .annotations line, dialog[open]').count(),0);
+    for (const name of ['Draw Move Arrows','Highlight Squares','Edit Position Note','Live Move Quality · Stockfish comparison']) {
+      assert.ok(await button(name).isDisabled(),name);
+    }
+    await tap(page,'e7e5');
+    await cancel(page).waitFor();
+    await poll();
+    await cancel(page).waitFor();
+    assert.equal(await page.evaluate(() => window.posts.length),0);
+  }
 
   async function scenario(fen, opponentMove, queued, expected, action) {
     const game = new Chess(fen);
@@ -186,6 +258,7 @@ try {
       await item('Local Two-Player Game').click();
       await player.getByText('White to move.',{exact:true}).waitFor();
       assert.equal(await player.locator('.review-move').count(),0);
+      await testQueueTransitions(player, snapshot);
     }
     assert.deepEqual(errors, []);
     console.log('passed', color, opponentMove, queued, action ?? expected ?? 'illegal');

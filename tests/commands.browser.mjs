@@ -9,12 +9,25 @@ try {
   // Control the monotonic timer independently of corrections to wall time.
   await page.addInitScript(() => {
     window.elapsed = 0;
+    navigator.clipboard.writeText = async value => { window.copiedPgn = value; };
     performance.now = () => window.elapsed;
   });
   await page.goto('http://127.0.0.1:4173/');
   await page.locator('.account-message').waitFor({state:'attached'});
   const button = name => page.getByRole('button', { name, exact:true });
   const square = name => page.locator('.square[aria-label^="' + name + ' "]');
+  async function checkResult(result) {
+    await button('Edit').click();
+    await item('Copy PGN').click();
+    const copied = await page.evaluate(() => window.copiedPgn);
+    assert.ok(copied.includes('[Result "' + result + '"]'));
+    assert.equal(copied.trim().split(/\s+/).at(-1),result);
+    await button('File').click();
+    await item('Share Game…').click();
+    const link = new URL(await page.getByRole('dialog').getByRole('textbox').inputValue());
+    assert.equal(new URLSearchParams(link.hash.slice(1)).get('pgn'),copied);
+    await page.keyboard.press('Escape');
+  }
   assert.ok(await button('Take Back Move').isDisabled());
   await button('Game').click();
   await page.keyboard.press('Shift+Tab');
@@ -106,9 +119,13 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.locator(':focus').innerText(),'File');
   const item = name => page.getByRole('menuitem',{name,exact:true});
+  await checkResult('0-1');
   await button('Game').click();
   assert.ok(await item('Resign…').isDisabled());
   await item('Local Two-Player Game').click();
+  await button('Game').click();
+  assert.ok(await item('Resign…').isDisabled());
+  await page.keyboard.press('Escape');
   await button('Highlight Squares').click();
   await square('e4').click();
   await button('Draw Move Arrows').click();
@@ -141,6 +158,7 @@ try {
   await square('e7').click();
   await square('e5').click();
   assert.equal(await page.locator('.review-move').count(),1);
+  await checkResult('1-0');
   await page.evaluate(() => history.replaceState({}, '', '/?game=private#invite=secret'));
   for (const [name,key] of [['Share Position…','fen'],['Share Game…','pgn']]) {
     await button('File').click();
@@ -154,6 +172,22 @@ try {
     if (key === 'pgn') assert.match(content,/1-0/);
     await page.keyboard.press('Escape');
   }
+  await button('Game').click();
+  await item('Local Two-Player Game').click();
+  for (const move of ['f2f3','e7e5','g2g4','d8h4']) {
+    await square(move.slice(0,2)).click();
+    await square(move.slice(2)).click();
+    if (move === 'f2f3') await checkResult('*');
+  }
+  await checkResult('0-1');
+  assert.match(await page.evaluate(() => window.copiedPgn),/Qh4# 0-1$/);
+  await button('Game').click();
+  await item('Local Two-Player Game').click();
+  for (const move of ['g1f3','g8f6','f3g1','f6g8','g1f3','g8f6','f3g1','f6g8']) {
+    await square(move.slice(0,2)).click();
+    await square(move.slice(2)).click();
+  }
+  await checkResult('1/2-1/2');
   await page.setViewportSize({width:840,height:580});
   assert.ok((await page.locator('.board').boundingBox()).y + (await page.locator('.board').boundingBox()).height <= 580);
 } finally {
