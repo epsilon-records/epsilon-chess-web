@@ -50,7 +50,9 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Tab') return close(true);
+    if (event.shiftKey) return;
     const key = event.key;
     if (submenu && (key === 'Escape' || key === 'ArrowLeft')) {
       event.preventDefault();
@@ -69,7 +71,6 @@
       close(true);
       return;
     }
-    if (key === 'Tab') return close(true);
     const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-menu]'));
     const button = open ? trigger : event.target as HTMLButtonElement;
     if (!buttons.includes(button)) return;
@@ -118,7 +119,12 @@
             <span></span>{item.label}<kbd aria-hidden="true">❯</kbd>
           </button>
         {:else if item}
-          <button onkeydown={keys} onpointerenter={() => submenu = undefined} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
+          <button onkeydown={keys} onpointerenter={event => {
+            if (submenu && !item.disabled) {
+              event.currentTarget.focus();
+              submenu = undefined;
+            }
+          }} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
             tabindex="-1" disabled={item.disabled} onclick={() => {close(true); item.run();}}>
             <span aria-hidden="true">{item.checked ? '✓' : ''}</span>{item.label}<kbd>{item.shortcut ?? ''}</kbd>
           </button>

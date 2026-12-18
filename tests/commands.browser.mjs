@@ -6,11 +6,27 @@ const browser = await chromium.launch(process.env.CHROME_PATH
 try {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(10000);
+  // Control the monotonic timer independently of corrections to wall time.
+  await page.addInitScript(() => {
+    window.elapsed = 0;
+    performance.now = () => window.elapsed;
+  });
   await page.goto('http://127.0.0.1:4173/');
   await page.locator('.account-message').waitFor({state:'attached'});
   const button = name => page.getByRole('button', { name, exact:true });
   const square = name => page.locator('.square[aria-label^="' + name + ' "]');
   assert.ok(await button('Take Back Move').isDisabled());
+  await button('Game').click();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.getByRole('menu').count(),0);
+  assert.equal(await page.locator(':focus').innerText(),'Edit');
+  await button('Game').click();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('menuitem',{name:'Local Two-Player Game'}).hover();
+  assert.equal(await page.locator(':focus').innerText(),'Local Two-Player Game');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator(':focus').innerText(),'Game');
   await button('Game').click();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowRight');
@@ -26,6 +42,7 @@ try {
   const start = Date.UTC(2026,0,1);
   for (const [from,to,ms] of [['e2','e4',0],['e7','e5',500],['g1','f3',3500],['b8','c6',4000]]) {
     await page.clock.setFixedTime(new Date(start + ms));
+    await page.evaluate(value => window.elapsed = value, ms);
     await square(from).click();
     await square(to).click();
   }
@@ -76,8 +93,11 @@ try {
   await button('Flip Board').click();
   assert.equal(await page.locator('.rank-label').first().innerText(),'1');
   assert.equal(await page.locator('.file-label').first().innerText(),'h');
+  await page.evaluate(() => window.elapsed = 305000);
   await page.clock.setFixedTime(new Date(start + 305000));
   await page.getByText('White ran out of time').waitFor();
+  await page.clock.setFixedTime(new Date(start + 4000));
+  await page.waitForTimeout(500); // allow a clock tick after the wall clock rolls back
   await square('d2').click();
   await square('d4').click();
   assert.equal(await page.locator('.review-move').count(),4);
@@ -85,6 +105,55 @@ try {
   await page.getByRole('menuitem',{name:'Settings…'}).click();
   await page.keyboard.press('Escape');
   assert.equal(await page.locator(':focus').innerText(),'File');
+  const item = name => page.getByRole('menuitem',{name,exact:true});
+  await button('Game').click();
+  assert.ok(await item('Resign…').isDisabled());
+  await item('Local Two-Player Game').click();
+  await button('Highlight Squares').click();
+  await square('e4').click();
+  await button('Draw Move Arrows').click();
+  await square('e2').click();
+  await square('e4').click();
+  await button('Draw Move Arrows').click();
+  await button('Edit Position Note').click();
+  await page.getByRole('dialog').getByRole('textbox').fill('Private note');
+  await button('Save').click();
+  assert.equal(await page.locator('.annotations line').count(),1);
+  assert.equal(await page.locator('.marked').count(),1);
+  await square('e2').click();
+  await square('e4').click();
+  assert.equal(await page.locator('.annotations line, .marked').count(),0);
+  await button('First Position').click();
+  assert.equal(await page.locator('.annotations line').count(),1);
+  await button('Edit Position Note').click();
+  assert.equal(await page.getByRole('dialog').getByRole('textbox').inputValue(),'Private note');
+  await page.keyboard.press('Escape');
+  await button('Clear Position Annotations').click();
+  assert.ok(await button('Clear Position Annotations').isDisabled());
+  await button('Resume Live Game').click();
+  await button('Game').click();
+  await item('Resign…').click();
+  await button('Cancel').click();
+  await button('Game').click();
+  await item('Resign…').click();
+  await button('Resign').click();
+  await page.getByText('Black resigned. White wins.').waitFor();
+  await square('e7').click();
+  await square('e5').click();
+  assert.equal(await page.locator('.review-move').count(),1);
+  await page.evaluate(() => history.replaceState({}, '', '/?game=private#invite=secret'));
+  for (const [name,key] of [['Share Position…','fen'],['Share Game…','pgn']]) {
+    await button('File').click();
+    await item(name).click();
+    const url = new URL(await page.getByRole('dialog').getByRole('textbox').inputValue());
+    assert.equal(url.pathname,'/share');
+    assert.equal(url.search,'');
+    assert.doesNotMatch(url.href,/private|secret|Private/);
+    const content = new URLSearchParams(url.hash.slice(1)).get(key);
+    assert.ok(content);
+    if (key === 'pgn') assert.match(content,/1-0/);
+    await page.keyboard.press('Escape');
+  }
   await page.setViewportSize({width:840,height:580});
   assert.ok((await page.locator('.board').boundingBox()).y + (await page.locator('.board').boundingBox()).height <= 580);
 } finally {

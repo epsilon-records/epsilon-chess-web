@@ -14,4 +14,8 @@ jobs:
           node-version: 22
       - run: npm install --no-save playwright-core@1.66.0
       - run: npx svelte-kit sync
-      - run: node tests/premove.browser.mjs
+      - run: EVIDENCE=web-signed-in node tests/premove.browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-signed-in
+          path: web-signed-in/*.png

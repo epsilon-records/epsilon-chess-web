@@ -16,7 +16,7 @@
 .play .board-column { display:grid; justify-items:center; grid-template-columns:minmax(0,1fr); grid-template-rows:26px 20px 30px 31px auto; padding:14px 8px 10px }
 .play .game-status { justify-self:start; font-weight:600; background:none; color:inherit; font-size:13px; padding:0 12px; margin:0 }
 .play .players { width:100%; display:flex; justify-content:space-between; color:var(--muted); font-size:11px }
-.play .board-frame { width:min(100%, max(320px, 100dvh - 184px)); background:none; padding:0; border:none; box-shadow:none }
+.play .board-frame { width:min(100%, max(320px, 100dvh - var(--top-height,53px) - 131px)); background:none; padding:0; border:none; box-shadow:none }
 .play .board { grid-template-rows:repeat(8,minmax(0,1fr)); border-radius:4px; box-shadow:0 2px 9px #0001,0 0 0 1px #0002 }
 .play .square { width:100%; height:100%; min-height:0 }
 .play .piece { transform:translateY(7%); font-size:66cqw; font-family:-apple-system,"DejaVu Sans","Segoe UI Symbol",serif }
@@ -26,7 +26,7 @@
 .play .light :is(.rank-label,.file-label) { color:#506d5c }
 .play .rank-label { top:3px; left:3px }
 .play .file-label { bottom:3px; right:3px }
-.play .side-panel { min-height:0; height:max(430px,100dvh - 53px); border-radius:0; padding:14px 14px 8px 8px; border-width:0 0 0 1px; gap:6px; background:inherit }
+.play .side-panel { min-height:0; height:max(430px,100dvh - var(--top-height,53px)); border-radius:0; padding:14px 14px 8px 8px; border-width:0 0 0 1px; gap:6px; background:inherit }
 .play .details { min-height:0; overflow:auto; scrollbar-width:thin }
 .play .player-strip { height:39px; margin:0; gap:7px; flex-shrink:0; background:var(--hover); border-radius:9px; padding:0 10px }
 .play .avatar { width:9px; height:9px; border-radius:50%; background:black; border:1px solid #8886 }
@@ -102,3 +102,13 @@
 .play .rating-history-events li strong { color:inherit }
 .play .rating-chart polyline { stroke:currentColor }
 .play .rating-chart text { fill:var(--muted) }
+
+.play .board { position:relative }
+.play .annotations { position:absolute; inset:0; width:100%; pointer-events:none; z-index:3; color:#b74308; opacity:.85 }
+.play .square.marked { box-shadow:inset 0 0 0 4px #b74308 }
+.play .account-name { max-width:15vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; display:block }
+.play .account-name svg { vertical-align:middle }
+.play .topbar { flex-wrap:wrap }
+.play .commands { min-width:min(100%,560px) }
+.play dialog :is(textarea,input[readonly]) { display:block; margin-top:8px; width:100%; min-width:min(300px,70vw); font:inherit }
+.play .account-button.destructive { background:#bc3026; color:white }

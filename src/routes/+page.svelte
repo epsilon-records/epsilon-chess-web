@@ -6,10 +6,11 @@
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
   import Commands from '../lib/Commands.svelte';
   import First from '@lucide/svelte/icons/skip-back';
-  import Copy from '@lucide/svelte/icons/copy';
+  import Eraser from '@lucide/svelte/icons/eraser';
+  import { arrowLine, drawArrow, emptyMarks, toggleSquare, type Marks, type Mode } from '../lib/annotations';
   import Notes from '@lucide/svelte/icons/clipboard-list';
-  import Grid from '@lucide/svelte/icons/grid-3x3';
-  import Flip from '@lucide/svelte/icons/arrow-up-down';
+  import Grid from '@lucide/svelte/icons/square-dashed';
+  import Arrow from '@lucide/svelte/icons/arrow-up-right';
   import Previous from '@lucide/svelte/icons/chevron-left';
   import Next from '@lucide/svelte/icons/chevron-right';
   import Latest from '@lucide/svelte/icons/skip-forward';
@@ -69,6 +70,11 @@
   let blackClockMs = 600_000;
   let clockSyncedAt = Date.now();
   let clockNow = Date.now();
+  let localOutcome = '';
+  let confirmResign: HTMLDialogElement;
+  let shareDialog: HTMLDialogElement;
+  let shareUrl = '';
+  let topHeight = 53;
   let timeoutClaimPending = false;
   let lastTimeoutClaimAt = 0;
   let liveSocket: WebSocket | null = null;
@@ -129,6 +135,7 @@
   function showMove(i: number) {
     if (!allowed || i < -1 || i >= frames.length) return;
     selected = null;
+    setMode(null);
     review = i === frames.length - 1 ? null : i;
   }
 
@@ -147,7 +154,8 @@
       void refreshOnlineState();
     }, 2000);
     const clockTimer = window.setInterval(() => {
-      clockNow = Date.now();
+      if (onlineGameId) clockNow = Date.now();
+      else updateBlitz();
       void maybeClaimTimeout();
     }, 250);
 
@@ -322,8 +330,9 @@
   }
 
   async function refreshOnlineState() {
-    if (!api || !signedIn || queueBusy) return;
+    if (!api || !signedIn || queueBusy || inviteBusy) return;
     try {
+      if (onlineSnapshot?.status === 'completed') return;
       if (onlineGameId) {
         const previousStatus = onlineSnapshot?.status;
         const requestedGameId = onlineGameId;
@@ -373,6 +382,13 @@
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
     if (onlineGameId === snapshot.gameId &&
         (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot))) return;
+    if (onlineGameId !== snapshot.gameId) {
+      clearSession();
+      localOutcome = '';
+      liveSocket?.close();
+      liveSocket = null;
+      liveConnected = false;
+    }
     if (onlineGameId !== snapshot.gameId || snapshot.status !== 'active') premove = null;
     const queued = premove;
     onlineSnapshot = snapshot;
@@ -420,13 +436,46 @@
     return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
+  $: completed = Boolean(onlineGameId && allowed);
+  $: blocked = !allowed || queueBusy || inviteBusy;
   $: timed = !onlineGameId && localControl !== 'Untimed';
-  $: runningColor = onlineSnapshot?.status === 'active' || (timed && history.length && !game.isGameOver())
+  $: runningColor = onlineSnapshot?.status === 'active' || (timed && history.length && !localOutcome && !game.isGameOver())
     ? fen.split(' ')[1] : null;
   $: remainingWhite = whiteClockMs - (runningColor === 'w' ? elapsedMs : 0);
   $: remainingBlack = blackClockMs - (runningColor === 'b' ? elapsedMs : 0);
-  $: timeout = timed && (remainingWhite <= 0 || remainingBlack <= 0);
-  $: elapsedMs = clockNow - clockSyncedAt;
+  $: elapsedMs = Math.max(0, clockNow - clockSyncedAt);
+
+  function finishLocal(reason: 'timeout' | 'resign') {
+    const white = game.turn() === 'w';
+    const loser = white ? 'White' : 'Black';
+    localOutcome = reason === 'timeout' ? loser + ' ran out of time'
+      : loser + ' resigned. ' + (white ? 'Black' : 'White') + ' wins.';
+    game.setHeader('Result', white ? '0-1' : '1-0');
+    selected = null;
+    confirmResign.close();
+  }
+
+  // Local time is monotonic. Freeze the losing clock and result in the same tick.
+  function updateBlitz() {
+    if (!timed || !runningColor || localOutcome) return 0;
+    clockNow = performance.now();
+    const spent = Math.max(0, clockNow - clockSyncedAt);
+    if (spent >= (runningColor === 'w' ? whiteClockMs : blackClockMs)) {
+      if (runningColor === 'w') whiteClockMs = 0;
+      else blackClockMs = 0;
+      finishLocal('timeout');
+    }
+    return spent;
+  }
+
+  function resign() {
+    if (onlineGameId || reviewing || game.isGameOver() || localOutcome) return;
+    const spent = updateBlitz();
+    if (localOutcome) return;
+    if (game.turn() === 'w') whiteClockMs -= spent;
+    else blackClockMs -= spent;
+    finishLocal('resign');
+  }
 
   function formatClock(remainingMs: number): string {
     const seconds = Math.ceil(Math.max(0, remainingMs) / 1000);
@@ -517,6 +566,7 @@
     queueBusy = true;
     try {
       const result = await api.joinQueue(queuePool, queueMode);
+      if (onlineSnapshot?.status === 'completed') resetGame();
       queueMessage = result.gameId ? 'Opponent found. Loading game…' : 'Searching for an opponent…';
       if (result.gameId) {
         const snapshot = await api.getGame(result.gameId);
@@ -609,14 +659,55 @@
   function setPerspective(value: typeof perspective) { perspective = value; }
   let sidebar: number | undefined;
   let settings: HTMLDialogElement;
+  let noteEditor: HTMLDialogElement;
+  let noteDraft = '';
+  let mode: Mode = null;
+  let arrowStart = '';
+  let annotations = new Map<string, Marks>();
+  $: displayedFen = reviewing ? position.fen() : fen;
+  $: marks = annotations.get(displayedFen) ?? emptyMarks();
+
+  function clearSession() {
+    annotations = new Map();
+    mode = null;
+    arrowStart = noteDraft = shareUrl = '';
+    noteEditor?.close();
+    shareDialog?.close();
+    confirmResign?.close();
+  }
+
+  function storeMarks(value: Marks) {
+    if (!allowed) return;
+    annotations.set(displayedFen, value);
+    annotations = annotations;
+  }
+
+  function setMode(value: Mode) {
+    selected = null;
+    arrowStart = '';
+    mode = mode === value ? null : value;
+  }
+
+  function editNote() {
+    noteDraft = marks.note;
+    noteEditor.showModal();
+  }
+
+  $: annotationTools = [
+    {label:'Highlight Squares', checked:mode === 'square', disabled:!allowed, run: () => setMode('square')},
+    {label:'Edit Position Note', disabled:!allowed, run:editNote},
+    {label:'Clear Position Annotations', disabled:!allowed || !(marks.note || marks.arrows.length || marks.squares.length),
+      run: () => { storeMarks(emptyMarks()); setMode(null); }},
+    {label:'Draw Move Arrows', checked:mode === 'arrow', disabled:!allowed, run: () => setMode('arrow')}
+  ];
   let coordinates = true;
   $: blackPerspective = perspective === 'auto' ? Boolean(onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id) : perspective === 'black';
-  $: undo = { label: 'Take Back Move', run: undoMove, disabled: timed || reviewing || !history.length || Boolean(onlineGameId) };
+  $: undo = { label: 'Take Back Move', run: undoMove, disabled: Boolean(localOutcome) || timed || reviewing || !history.length || Boolean(onlineGameId) };
   function flipBoard() { perspective = blackPerspective ? 'white' : 'black'; }
   const flip = { label: 'Flip Board', run: flipBoard };
   function toggleAnalysis() { enabled = !enabled; }
   $: analysis = { label: 'Live Move Quality · Stockfish comparison', run: toggleAnalysis, disabled: !allowed, checked: allowed && enabled };
-  $: local = { label: 'Local Two-Player Game', run: () => resetGame(), disabled: Boolean(onlineGameId) };
+  $: local = { label: 'Local Two-Player Game', run: () => resetGame(), disabled: blocked };
   $: transport = [
     {label:'First Position', run: () => showMove(-1), disabled: !allowed || index < 0, shortcut:'Home'},
     {label:'Previous Move', run: () => showMove(index - 1), disabled: !allowed || index < 0, shortcut:'←'},
@@ -626,25 +717,38 @@
   $: online = {label:'Online Game…', run: () => {
     matchmaking.open = true;
     document.getElementById('queue-pool')?.focus();
-  }, disabled:Boolean(onlineGameId)};
+  }, disabled:blocked};
   let matchmaking: HTMLDetailsElement;
   $: copyPgn = {label:'Copy PGN', run: () => void navigator.clipboard?.writeText(game.pgn()), disabled:Boolean(onlineGameId) || !history.length};
   const copyPosition = {label:'Copy FEN', run:copyFen};
   $: showCoordinates = {label:'Show Coordinates', checked:coordinates, run: () => coordinates = !coordinates};
   function setControl(control: typeof nextControl) { nextControl = control; }
   $: timeControl = {
-    label:'Time Control (next game)', disabled:Boolean(onlineGameId),
+    label:'Time Control (next game)', disabled:blocked,
     choices: controls.map(control => ({label:control, checked:nextControl === control, run: () => setControl(control)}))
   };
+  function share(key: 'pgn' | 'fen') {
+    if (!allowed || (key === 'pgn' && onlineGameId)) return;
+    const url = new URL('/share', window.location.origin);
+    url.hash = new URLSearchParams({[key]: key === 'pgn' ? game.pgn() : position.fen()}).toString();
+    shareUrl = url.href;
+    shareDialog.showModal();
+  }
+
+  $: resignCommand = {label:'Resign…', run: () => confirmResign.showModal(),
+    disabled: Boolean(onlineGameId || reviewing || localOutcome || (fen && game.isGameOver()))};
   $: menus = {
-    File: [local, online, null, ...(signedIn ? [] : [{label:'Join / Sign in…', run:openSignIn, disabled:authLoading}, null]), {label:'Settings…', run: () => settings.showModal()}],
+    File: [local, online, null,
+      {label:'Share Game…', run: () => share('pgn'), disabled:copyPgn.disabled},
+      {label:'Share Position…', run: () => share('fen'), disabled:!allowed}, null, ...(signedIn ? [] : [{label:'Join / Sign in…', run:openSignIn, disabled:authLoading}, null]), {label:'Settings…', run: () => settings.showModal()}],
     Edit: [undo, null, copyPgn, copyPosition],
-    Game: [local, timeControl, null, undo, null, online],
+    Game: [local, timeControl, null, undo, resignCommand, null, online,
+      {label:'Federation Tournaments…', run: () => window.location.assign('/tournaments')}],
     View: [flip, showCoordinates, null, ...(['auto','white','black'] as const).map(value => ({
       label: value === 'auto' ? 'Automatic Perspective' : value === 'white' ? 'White at Bottom' : 'Black at Bottom',
       checked: perspective === value, run: () => setPerspective(value)
     })), null, ...transport],
-    Analysis: [analysis],
+    Analysis: [analysis, null, ...annotationTools],
     'New Game': [local, timeControl, null, online]
   };
 
@@ -682,8 +786,9 @@
   })() : [];
 
   $: status = fen ? (
-    reviewing ? index < 0 ? 'Starting position' : 'Reviewing move ' + (index + 1) : timeout
-      ? (remainingWhite <= 0 ? 'White' : 'Black') + ' ran out of time'
+    reviewing ? index < 0 ? 'Starting position' : 'Reviewing move ' + (index + 1) : completed
+      ? 'Game over' + (onlineSnapshot?.result ? ' · ' + onlineSnapshot.result : '')
+      : localOutcome ? localOutcome
       : game.isCheckmate()
       ? 'Checkmate'
       : game.isDraw()
@@ -694,6 +799,15 @@
   ) : 'White to move';
 
   function chooseSquare(square: string) {
+    if (allowed && mode) {
+      if (mode === 'square') storeMarks(toggleSquare(marks, square));
+      else if (!arrowStart) arrowStart = square;
+      else {
+        storeMarks(drawArrow(marks, arrowStart, square));
+        arrowStart = '';
+      }
+      return;
+    }
     if (reviewing) return;
     if (onlineGameId) {
       if (!onlineSnapshot || onlineSnapshot.status !== 'active' || !profile || !signedIn || moveSubmission) return;
@@ -728,14 +842,8 @@
       selected = null;
       return;
     }
-    if (game.isGameOver() || timeout) return;
-    // Charge elapsed time to the mover only on a legal move, including time spent reviewing.
-    const now = Date.now();
-    const spent = runningColor ? Math.max(0, now - clockSyncedAt) : 0;
-    if (timed && spent >= (game.turn() === 'w' ? whiteClockMs : blackClockMs)) {
-      clockNow = now;
-      return;
-    }
+    const spent = updateBlitz();
+    if (game.isGameOver() || localOutcome) return;
     const target = game.get(square as Square);
 
     if (selected) {
@@ -744,7 +852,7 @@
         if (timed) {
           if (move.color === 'w') whiteClockMs -= spent;
           else blackClockMs -= spent;
-          clockSyncedAt = clockNow = now;
+          clockSyncedAt = clockNow = performance.now();
         }
         frames = [...frames, { before: move.before, after: move.after, uci: move.lan }];
         history = [...history, move.san];
@@ -777,6 +885,8 @@
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
+    clearSession();
+    localOutcome = '';
     localControl = nextControl;
     whiteClockMs = blackClockMs = localControl === 'Untimed' ? 600_000 : 300_000;
     clockSyncedAt = Date.now();
@@ -795,6 +905,7 @@
   }
 
   function undoMove() {
+    setMode(null);
     const move = game.undo();
     if (!move) return;
     frames = frames.slice(0, -1);
@@ -818,7 +929,23 @@
 </svelte:head>
 
 <svelte:window onkeydown={navigate}/>
-<div class="app-shell play">
+<div class="app-shell play" style:--top-height={topHeight + 'px'}>
+  <dialog bind:this={confirmResign} aria-label="Resign this game?">
+    <h2>Resign this game?</h2>
+    <p>Resigning ends the game and cannot be undone.</p>
+    <button class="account-button" onclick={() => confirmResign.close()}>Cancel</button>
+    <button class="account-button destructive" onclick={resign}>Resign</button>
+  </dialog>
+  <dialog bind:this={shareDialog} aria-label="Share link">
+    <label>Share link<input readonly value={shareUrl} onfocus={event => event.currentTarget.select()}/></label>
+    <p>Anyone with this link can see the shared chess data. Private notes are excluded.</p>
+    <button class="account-button" onclick={() => shareDialog.close()}>Done</button>
+  </dialog>
+  <dialog bind:this={noteEditor} aria-label="Edit Position Note">
+    <label>Position note<textarea bind:value={noteDraft} rows="5" maxlength="4000"></textarea></label>
+    <button class="account-button" onclick={() => noteEditor.close()}>Cancel</button>
+    <button class="account-button" onclick={() => { storeMarks({...marks,note:noteDraft}); noteEditor.close(); }}>Save</button>
+  </dialog>
   <dialog bind:this={settings} aria-label="Settings">
     <h2>Settings</h2>
     <label><input type="checkbox" bind:checked={coordinates}/> Board coordinates</label>
@@ -826,7 +953,7 @@
     <button class="account-button" onclick={() => sidebar = undefined}>Automatic Width</button>
     <button class="account-button" onclick={() => settings.close()}>Done</button>
   </dialog>
-  <header class="topbar">
+  <header class="topbar" bind:offsetHeight={topHeight}>
     <Commands {menus} toolbar={[undo, flip, analysis]}/>
     {#if authLoading || signedIn}<div class="account-area">
       {#if authLoading}
@@ -863,7 +990,7 @@
     {/if}
     <div class="play-layout" style:--sidebar={sidebar ? sidebar + "px" : undefined}>
       <section class="board-column" aria-label="Chess board">
-        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (completed ? '' : liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
         <div class="players"><span><UserRound size={12}/> White</span>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'vs'}<span><UserRound size={12}/> Black</span></div>
         <div class="notation">
           {#if opening}Opening: <strong>{opening.name}</strong> · {opening.eco}
@@ -871,10 +998,10 @@
           {:else}Online Game{/if}
         </div>
         <div class="board-tools">
-          {#each [showCoordinates, copyPgn, copyPosition, {...flip, label: "Flip Board Orientation"}] as tool, i}
-            <button title={tool.label} aria-label={tool.label} aria-pressed={'checked' in tool ? Boolean(tool.checked) : undefined}
-              disabled={'disabled' in tool && Boolean(tool.disabled)} onclick={tool.run}>
-              <svelte:component this={[Grid, Notes, Copy, Flip][i]} size={12}/>
+          {#each annotationTools as tool, i}
+            <button title={tool.label} aria-label={tool.label} aria-pressed={tool.checked}
+              disabled={tool.disabled} onclick={tool.run}>
+              <svelte:component this={[Grid, Notes, Eraser, Arrow][i]} size={12}/>
             </button>
           {/each}
         </div>
@@ -884,7 +1011,8 @@
               <button
                 class:light={!cell.dark}
                 class:dark={cell.dark}
-                class:selected={cell.active}
+                class:selected={cell.active || arrowStart === cell.square}
+                class:marked={marks.squares.includes(cell.square)}
                 class:recent={cell.recent}
                 class="square"
                 aria-label={`${cell.square} ${cell.piece || 'empty'}${badge && highlight?.to === cell.square ? ', ' + badge.label : ''}`}
@@ -909,19 +1037,30 @@
                 {/if}
               </button>
             {/each}
+            {#if marks.arrows.length}
+              <svg class="annotations" aria-hidden="true" viewBox="0 0 8 8">
+                <defs>
+                  <marker id="arrow-tip" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto">
+                    <path d="M0 0 L4 2 L0 4 Z" fill="currentColor"/>
+                  </marker>
+                </defs>
+                {#each marks.arrows as arrow}
+                  <line {...arrowLine(arrow,blackPerspective)} marker-end="url(#arrow-tip)" stroke="currentColor" stroke-width=".12"/>
+                {/each}
+              </svg>
+            {/if}
           </div>
         </div>
-
       </section>
 
       <aside class="side-panel">
-        <div class="player-strip opponent" class:turn={fen.split(" ")[1] === "b"}>
+        <div class="player-strip opponent" class:turn={!localOutcome && !completed && !game.isGameOver() && fen.split(" ")[1] === "b"}>
           <div class="avatar black"></div>
           <div class="player-info"><strong>Black</strong>{#if onlineSnapshot}<span>{onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
           <span class="clock">{onlineGameId || timed ? formatClock(remainingBlack) : '—'}</span>
         </div>
 
-        <div class="player-strip" class:turn={fen.split(" ")[1] === "w"}>
+        <div class="player-strip" class:turn={!localOutcome && !completed && !game.isGameOver() && fen.split(" ")[1] === "w"}>
           <div class="avatar white"></div>
           <div class="player-info"><strong>White</strong>{#if onlineSnapshot}<span>{onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
           <span class="clock">{onlineGameId || timed ? formatClock(remainingWhite) : '—'}</span>
@@ -986,14 +1125,14 @@
           {#if !signedIn}<button class="account-button" onclick={openSignIn}>Join / Sign in</button>{/if}
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
-          <select id="queue-pool" bind:value={queuePool} disabled={Boolean(onlineGameId)}>
+          <select id="queue-pool" bind:value={queuePool} disabled={blocked}>
             <option value="bullet">Bullet · 1+0</option>
             <option value="blitz">Blitz · 5+0</option>
             <option value="rapid">Rapid · 10+0</option>
             <option value="classical">Classical · 30+0</option>
           </select>
           <label for="queue-mode">Game type</label>
-          <select id="queue-mode" bind:value={queueMode} disabled={Boolean(onlineGameId)}>
+          <select id="queue-mode" bind:value={queueMode} disabled={blocked}>
             <option value="casual">Casual</option>
             <option value="rated">Rated</option>
           </select>
@@ -1005,8 +1144,8 @@
             {/if}
           </p>
           <div class="queue-actions">
-            <button class="account-button" onclick={findOpponent} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Find opponent</button>
-            <button class="account-button quiet" onclick={createInvitation} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Invite a friend</button>
+            <button class="account-button" onclick={findOpponent} disabled={blocked}>Find opponent</button>
+            <button class="account-button quiet" onclick={createInvitation} disabled={blocked}>Invite a friend</button>
             <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
           </div>
           {#if inviteLink}

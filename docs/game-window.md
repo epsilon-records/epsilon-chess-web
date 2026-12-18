@@ -21,13 +21,15 @@ The lazy-loaded [CC0 opening index](https://github.com/epsilon-records/epsilon-c
 
 ## Paired review
 
-Use [Mac run 50268165742](https://github.com/epsilon-records/epsilon-chess/actions/runs/50268165742) at 19a48f0. Compare macos-game-window/{width}-{game,menu}.png against web-game-window/{width}x{height}-{game,menu}.png. Both use a local 5+0 game after 1. e4 e5 2. Nf3 Nc6. Playwright advances Date.now between legal moves to produce Black 4:59 and White 4:57.
+Use [Mac run 50268165742](https://github.com/epsilon-records/epsilon-chess/actions/runs/50268165742) at 19a48f0. Compare macos-game-window/{width}-{game,menu}.png against web-game-window/{width}x{height}-{game,menu}.png. Both use a local 5+0 game after 1. e4 e5 2. Nf3 Nc6. Playwright advances the monotonic timer between legal moves to produce Black 4:59 and White 4:57.
 
 | Window | Mac board x, y, side | First clock y |
 | --- | --- | --- |
 | 1240×820 light | 99, 174, 636 | 67 |
 | 960×700 dark | 43, 174, 516 | 67 |
 
-Browser commands sit inside the page. Game opens below its button, with keyboard focus on the first available choice. Native Game includes computer, draw, resignation and tournament actions unavailable in this client. The web row above the board provides coordinates, PGN, FEN and flip controls in place of native annotation tools. Game → Online Game… reveals matchmaking and account access. Analysis and the pulse button toggle comparison. Keyboard equivalents for system and browser actions remain with the host.
+Browser commands sit inside the page. Game opens below its button, with keyboard focus on the first available choice. Native Game includes computer, draw and engine tournament actions unavailable in this client. The row above the board matches the Mac annotation controls. Highlight squares, edit notes, clear marks or select two squares for an arrow. Select its origin twice to erase outgoing arrows. These marks stay in memory for the current game and never enter a shared link. Game → Online Game… reveals matchmaking and account access. Game → Federation Tournaments… opens the tournament page. File → Share Position… and Share Game… display a link with just the displayed FEN or local PGN in the fragment. Sharing and annotations are disabled during live play. Completed online games retain review until leaving for another game. Resign… confirms a local resignation. Resignation and flag fall freeze the clock and result until a new game.
+
+The web-signed-in artifact uses simulated accounts, both reference sizes and no live service. The layout subtracts measured header height when account controls wrap. Analysis and the pulse button toggle comparison. Keyboard equivalents for system and browser actions remain with the host.
 
 Design references from Apple include [macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos), [menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar), [toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars), [buttons](https://developer.apple.com/design/human-interface-guidelines/buttons), [pop-up buttons](https://developer.apple.com/design/human-interface-guidelines/pop-up-buttons) and [pull-down buttons](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons).

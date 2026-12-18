@@ -45,7 +45,7 @@ try {
         if (!path.startsWith('/v1/')) return fetch(input, init);
         const reply = data => Promise.resolve(Response.json(data));
         switch (path) {
-          case '/v1/me': return reply({ id: color, username: color, displayName: color });
+          case '/v1/me': return reply({ id: color, username: 'player_with_a_very_long_username', displayName: color });
           case '/v1/me/ratings':
           case '/v1/me/ratings/history': return reply([]);
           case '/v1/ws-ticket': return reply({ ticket: 'test' });
@@ -110,6 +110,31 @@ try {
     assert.ok(await player.getByRole('button', {name:/Live Move Quality/}).isDisabled());
     assert.ok(await player.getByRole('button', {name:'Take Back Move'}).isDisabled());
     assert.equal(await player.locator('.book').count(), 0);
+    if (action === 'completed') {
+      for (const [width,height] of [[1240,820],[960,700]]) {
+        await player.setViewportSize({width,height});
+        await player.evaluate(() => window.scrollTo(0,0));
+        await player.waitForFunction(() => {
+          const board = document.querySelector('.board').getBoundingClientRect();
+          return board.bottom <= innerHeight && board.top >= document.querySelector('.topbar').getBoundingClientRect().bottom;
+        });
+        assert.ok(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.ok(await player.getByText('Sign out',{exact:true}).isVisible());
+        if (process.env.EVIDENCE) await player.screenshot({path:process.env.EVIDENCE+'/'+width+'x'+height+'-signed.png'});
+      }
+      const game = player.getByRole('button',{name:'Game',exact:true});
+      await game.click();
+      for (const name of ['Local Two-Player Game','Online Game…','Time Control (next game)','Resign…']) {
+        assert.ok(await player.getByRole('menuitem',{name}).isDisabled());
+      }
+      await player.keyboard.press('Escape');
+      await player.getByRole('button',{name:'File',exact:true}).click();
+      assert.ok(await player.getByRole('menuitem',{name:'Share Position…'}).isDisabled());
+      await player.keyboard.press('Escape');
+      assert.ok(await player.locator('#queue-pool').isDisabled());
+      assert.ok(await player.getByRole('button',{name:'Invite a friend'}).isDisabled());
+      assert.ok(await player.getByRole('button',{name:'Find opponent'}).isDisabled());
+    }
     await tap(player, opponentMove);
     assert.equal(await cancel(player).count(), 0);
     await square(player, queued.slice(0, 2)).click();
@@ -142,11 +167,26 @@ try {
     const move = game.move(opponentMove);
     await tap(opponent, opponentMove);
     assert.deepEqual(await commands(opponent), [[opponentMove, 5]]);
-    const next = { ...snapshot, status: action === 'completed' ? 'completed' : 'active', version: 6, currentFen: game.fen(), moves: [{ uci: opponentMove, san: move.san }] };
+    const next = { ...snapshot, status: action === 'completed' ? 'completed' : 'active', version: 6, initialFen: move.before, currentFen: game.fen(), moves: [{ uci: opponentMove, san: move.san, fenAfter: move.after }] };
     await notify(player, next);
     await notify(player, next);
     await cancel(player).waitFor({ state: 'hidden' });
     assert.deepEqual(await commands(player), expected ? [[expected, 6]] : []);
+    if (action === 'completed') {
+      await player.getByRole('button',{name:'Game',exact:true}).click();
+      const item = name => player.getByRole('menuitem',{name});
+      for (const name of ['Local Two-Player Game','Online Game…','Time Control (next game)']) {
+        assert.ok(await item(name).isEnabled(), name + ' should be available after completion');
+      }
+      await item('Online Game…').click();
+      for (const selector of ['#queue-pool', '#queue-mode']) assert.ok(await player.locator(selector).isEnabled());
+      for (const name of ['Find opponent', 'Invite a friend']) assert.ok(await player.getByRole('button',{name}).isEnabled());
+      await player.getByRole('button',{name:'First Position'}).click();
+      await player.getByRole('button',{name:'Game',exact:true}).click();
+      await item('Local Two-Player Game').click();
+      await player.getByText('White to move.',{exact:true}).waitFor();
+      assert.equal(await player.locator('.review-move').count(),0);
+    }
     assert.deepEqual(errors, []);
     console.log('passed', color, opponentMove, queued, action ?? expected ?? 'illegal');
   }
