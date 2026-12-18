@@ -22,7 +22,8 @@ try {
   const warmup = await fetch(origin, { signal: AbortSignal.timeout(60000) });
   assert.equal(warmup.status, 200);
   assert.match(await warmup.text(), /class="game-status"/);
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch(process.env.CHROME_PATH
+    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
   const pages = { w: await browser.newPage(), b: await browser.newPage() };
 
   const errors = [];
@@ -106,6 +107,9 @@ try {
       await page.locator('.game-status').filter({ hasText: 'Live' }).waitFor();
     }
     assert.equal(await player.locator('.analysis-toggle, .quality').count(), 0);
+    assert.ok(await player.getByRole('button', {name:/Live Move Quality/}).isDisabled());
+    assert.ok(await player.getByRole('button', {name:'Take Back Move'}).isDisabled());
+    assert.equal(await player.locator('.book').count(), 0);
     await tap(player, opponentMove);
     assert.equal(await cancel(player).count(), 0);
     await square(player, queued.slice(0, 2)).click();

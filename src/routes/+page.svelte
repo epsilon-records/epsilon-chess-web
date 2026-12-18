@@ -4,8 +4,16 @@
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
-  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-  import Undo2 from '@lucide/svelte/icons/undo-2';
+  import Commands from '../lib/Commands.svelte';
+  import First from '@lucide/svelte/icons/skip-back';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Notes from '@lucide/svelte/icons/clipboard-list';
+  import Grid from '@lucide/svelte/icons/grid-3x3';
+  import Flip from '@lucide/svelte/icons/arrow-up-down';
+  import Previous from '@lucide/svelte/icons/chevron-left';
+  import Next from '@lucide/svelte/icons/chevron-right';
+  import Latest from '@lucide/svelte/icons/skip-forward';
+  import './play.css';
   import WifiOff from '@lucide/svelte/icons/wifi-off';
   import UserRound from '@lucide/svelte/icons/user-round';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -50,6 +58,13 @@
   let onlineGameId: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
+  const controls = ['Untimed', 'Blitz · 5+0'] as const;
+  let nextControl: typeof controls[number] = 'Untimed';
+  let localControl: typeof controls[number] = 'Untimed';
+  let openings = new Map<string, {name:string; eco:string}>();
+  $: bookMoves = allowed ? frames.map(frame => openings.get(frame.after.split(' ').slice(0,4).join(' '))) : [];
+  $: opening = index >= 0 ? bookMoves.slice(0,index + 1).findLast(Boolean) : undefined;
+  $: book = bookMoves[index];
   let whiteClockMs = 600_000;
   let blackClockMs = 600_000;
   let clockSyncedAt = Date.now();
@@ -68,6 +83,7 @@
   type BoardCell = {
     square: string;
     piece: string;
+    symbol: string;
     color: 'w' | 'b' | undefined;
     dark: boolean;
     active: boolean;
@@ -93,8 +109,8 @@
   $: current = allowed ? frames[index] : undefined;
   $: badge = enabled ? current?.badge : undefined;
   $: reviewing = allowed && review !== null;
-  $: position = reviewing && current ? new Chess(current.after) : game;
-  $: highlight = current ? { from: current.uci.slice(0, 2), to: current.uci.slice(2, 4) } : lastMove;
+  $: position = reviewing ? new Chess(current?.after ?? frames[0]?.before) : game;
+  $: highlight = current ? { from: current.uci.slice(0, 2), to: current.uci.slice(2, 4) } : reviewing ? null : lastMove;
   $: startSearch(enabled && allowed ? current : undefined);
 
   function startSearch(frame?: Frame) {
@@ -111,11 +127,20 @@
   }
 
   function showMove(i: number) {
+    if (!allowed || i < -1 || i >= frames.length) return;
     selected = null;
     review = i === frames.length - 1 ? null : i;
   }
 
   onMount(() => {
+    void import('../lib/openings.tsv?raw').then(({default: data}) => {
+      const entries = new Map<string, {name:string; eco:string}>();
+      for (const row of data.split('\n')) {
+        const [position, eco, name] = row.split('\t');
+        if (name) entries.set(position, {eco, name});
+      }
+      openings = entries;
+    }).catch(() => { /* Keep play available when the optional opening index is offline. */ });
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     const pollTimer = window.setInterval(() => {
@@ -395,7 +420,12 @@
     return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
-  $: runningColor = onlineSnapshot?.status === 'active' ? fen.split(' ')[1] : null;
+  $: timed = !onlineGameId && localControl !== 'Untimed';
+  $: runningColor = onlineSnapshot?.status === 'active' || (timed && history.length && !game.isGameOver())
+    ? fen.split(' ')[1] : null;
+  $: remainingWhite = whiteClockMs - (runningColor === 'w' ? elapsedMs : 0);
+  $: remainingBlack = blackClockMs - (runningColor === 'b' ? elapsedMs : 0);
+  $: timeout = timed && (remainingWhite <= 0 || remainingBlack <= 0);
   $: elapsedMs = clockNow - clockSyncedAt;
 
   function formatClock(remainingMs: number): string {
@@ -575,8 +605,61 @@
     await clerk?.signOut();
   }
 
+  let perspective: 'white' | 'black' | 'auto' = 'auto';
+  function setPerspective(value: typeof perspective) { perspective = value; }
+  let sidebar: number | undefined;
+  let settings: HTMLDialogElement;
+  let coordinates = true;
+  $: blackPerspective = perspective === 'auto' ? Boolean(onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id) : perspective === 'black';
+  $: undo = { label: 'Take Back Move', run: undoMove, disabled: timed || reviewing || !history.length || Boolean(onlineGameId) };
+  function flipBoard() { perspective = blackPerspective ? 'white' : 'black'; }
+  const flip = { label: 'Flip Board', run: flipBoard };
+  function toggleAnalysis() { enabled = !enabled; }
+  $: analysis = { label: 'Live Move Quality · Stockfish comparison', run: toggleAnalysis, disabled: !allowed, checked: allowed && enabled };
+  $: local = { label: 'Local Two-Player Game', run: () => resetGame(), disabled: Boolean(onlineGameId) };
+  $: transport = [
+    {label:'First Position', run: () => showMove(-1), disabled: !allowed || index < 0, shortcut:'Home'},
+    {label:'Previous Move', run: () => showMove(index - 1), disabled: !allowed || index < 0, shortcut:'←'},
+    {label:'Next Move', run: () => showMove(index + 1), disabled: !reviewing, shortcut:'→'},
+    {label:'Latest Move', run: () => showMove(frames.length - 1), disabled: !reviewing, shortcut:'End'}
+  ];
+  $: online = {label:'Online Game…', run: () => {
+    matchmaking.open = true;
+    document.getElementById('queue-pool')?.focus();
+  }, disabled:Boolean(onlineGameId)};
+  let matchmaking: HTMLDetailsElement;
+  $: copyPgn = {label:'Copy PGN', run: () => void navigator.clipboard?.writeText(game.pgn()), disabled:Boolean(onlineGameId) || !history.length};
+  const copyPosition = {label:'Copy FEN', run:copyFen};
+  $: showCoordinates = {label:'Show Coordinates', checked:coordinates, run: () => coordinates = !coordinates};
+  function setControl(control: typeof nextControl) { nextControl = control; }
+  $: timeControl = {
+    label:'Time Control (next game)', disabled:Boolean(onlineGameId),
+    choices: controls.map(control => ({label:control, checked:nextControl === control, run: () => setControl(control)}))
+  };
+  $: menus = {
+    File: [local, online, null, ...(signedIn ? [] : [{label:'Join / Sign in…', run:openSignIn, disabled:authLoading}, null]), {label:'Settings…', run: () => settings.showModal()}],
+    Edit: [undo, null, copyPgn, copyPosition],
+    Game: [local, timeControl, null, undo, null, online],
+    View: [flip, showCoordinates, null, ...(['auto','white','black'] as const).map(value => ({
+      label: value === 'auto' ? 'Automatic Perspective' : value === 'white' ? 'White at Bottom' : 'Black at Bottom',
+      checked: perspective === value, run: () => setPerspective(value)
+    })), null, ...transport],
+    Analysis: [analysis],
+    'New Game': [local, timeControl, null, online]
+  };
+
+  function navigate(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        (event.target as Element)?.closest?.('input,textarea,select,dialog,[contenteditable],.commands,.cl-modalContent')) return;
+    const action = transport[['Home','ArrowLeft','ArrowRight','End'].indexOf(event.key)];
+    if (action && !action.disabled && (event.target === document.body || (event.target as Element)?.closest?.('.play-layout'))) {
+      event.preventDefault();
+      action.run();
+    }
+  }
+
   $: board = fen ? (() => {
-    const blackPerspective = onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id;
+
     const ranks = position.board();
     const displayRanks = blackPerspective ? [...ranks].reverse() : ranks;
     return displayRanks.flatMap((rank, row) => {
@@ -587,6 +670,7 @@
           : `${files[col]}${8 - row}`;
         return {
           square,
+          symbol: piece ? glyphs['b' + piece.type] : '',
           piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
           color: piece?.color,
           dark: (row + col) % 2 === 1,
@@ -598,13 +682,15 @@
   })() : [];
 
   $: status = fen ? (
-    reviewing ? 'Reviewing move ' + (index + 1) : game.isCheckmate()
+    reviewing ? index < 0 ? 'Starting position' : 'Reviewing move ' + (index + 1) : timeout
+      ? (remainingWhite <= 0 ? 'White' : 'Black') + ' ran out of time'
+      : game.isCheckmate()
       ? 'Checkmate'
       : game.isDraw()
         ? 'Draw'
         : game.isCheck()
           ? 'Check'
-          : game.turn() === 'w' ? 'White to move' : 'Black to move'
+          : game.turn() === 'w' ? 'White to move.' : 'Black to move.'
   ) : 'White to move';
 
   function chooseSquare(square: string) {
@@ -642,12 +728,24 @@
       selected = null;
       return;
     }
-    if (game.isGameOver()) return;
+    if (game.isGameOver() || timeout) return;
+    // Charge elapsed time to the mover only on a legal move, including time spent reviewing.
+    const now = Date.now();
+    const spent = runningColor ? Math.max(0, now - clockSyncedAt) : 0;
+    if (timed && spent >= (game.turn() === 'w' ? whiteClockMs : blackClockMs)) {
+      clockNow = now;
+      return;
+    }
     const target = game.get(square as Square);
 
     if (selected) {
       try {
         const move = game.move({ from: selected, to: square, promotion: 'q' });
+        if (timed) {
+          if (move.color === 'w') whiteClockMs -= spent;
+          else blackClockMs -= spent;
+          clockSyncedAt = clockNow = now;
+        }
         frames = [...frames, { before: move.before, after: move.after, uci: move.lan }];
         history = [...history, move.san];
         lastMove = { from: move.from, to: move.to };
@@ -679,8 +777,8 @@
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
-    whiteClockMs = 600_000;
-    blackClockMs = 600_000;
+    localControl = nextControl;
+    whiteClockMs = blackClockMs = localControl === 'Untimed' ? 600_000 : 300_000;
     clockSyncedAt = Date.now();
     clockNow = clockSyncedAt;
     timeoutClaimPending = false;
@@ -719,18 +817,18 @@
   <title>Epsilon Chess — Play</title>
 </svelte:head>
 
-<div class="app-shell">
+<svelte:window onkeydown={navigate}/>
+<div class="app-shell play">
+  <dialog bind:this={settings} aria-label="Settings">
+    <h2>Settings</h2>
+    <label><input type="checkbox" bind:checked={coordinates}/> Board coordinates</label>
+    <label>Sidebar width · {sidebar ? sidebar + " px" : "Automatic"} <input type="range" min="280" max="400" value={sidebar ?? 310} oninput={e => sidebar = e.currentTarget.valueAsNumber}/></label>
+    <button class="account-button" onclick={() => sidebar = undefined}>Automatic Width</button>
+    <button class="account-button" onclick={() => settings.close()}>Done</button>
+  </dialog>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Epsilon Chess home">
-      <span class="brand-mark">ε</span>
-      <span>EPSILON <strong>CHESS</strong></span>
-    </a>
-    <nav aria-label="Main navigation">
-      <a class="active" href="/">Play</a>
-      <a href="/tournaments">Tournaments</a>
-      <a href="https://epsilonchess.org">About</a>
-    </nav>
-    <div class="account-area">
+    <Commands {menus} toolbar={[undo, flip, analysis]}/>
+    {#if authLoading || signedIn}<div class="account-area">
       {#if authLoading}
         <span class="account-loading">Loading account…</span>
       {:else if signedIn}
@@ -738,10 +836,8 @@
         <button class="account-button" onclick={() => editingProfile = !editingProfile}>Edit profile</button>
         <button class="account-button quiet" onclick={openAccount}>Account</button>
         <button class="account-button quiet" onclick={signOut}>Sign out</button>
-      {:else}
-        <button class="account-button" onclick={openSignIn}>Join / Sign in</button>
       {/if}
-    </div>
+    </div>{/if}
   </header>
 
   <main>
@@ -765,22 +861,23 @@
         <button class="account-button" onclick={saveProfile}>Save profile</button>
       </section>
     {/if}
-    {#if accountError}
-      <p class="account-message" role="status">{accountError}</p>
-    {:else if signedIn && apiConnected}
-      <p class="account-message connected" role="status"><ShieldCheck size={14} /> Signed in to the Epsilon Chess federation as {profile?.username ?? accountName}.</p>
-    {:else if signedIn}
-      <p class="account-message" role="status">Signed in with Clerk. Connecting to Epsilon Chess Online…</p>
-    {/if}
-
-    <div class="play-layout">
+    <div class="play-layout" style:--sidebar={sidebar ? sidebar + "px" : undefined}>
       <section class="board-column" aria-label="Chess board">
-        <div class="player-strip opponent">
-          <div class="avatar black">♟</div>
-          <div class="player-info"><strong>Black</strong><span>{onlineSnapshot ? onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'Opponent'}</span></div>
-          <span class="clock">{formatClock(blackClockMs - (runningColor === "b" ? elapsedMs : 0))}</span>
+        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="players"><span><UserRound size={12}/> White</span>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'vs'}<span><UserRound size={12}/> Black</span></div>
+        <div class="notation">
+          {#if opening}Opening: <strong>{opening.name}</strong> · {opening.eco}
+          {:else if !onlineGameId}Local Two-Player Game · {localControl}
+          {:else}Online Game{/if}
         </div>
-
+        <div class="board-tools">
+          {#each [showCoordinates, copyPgn, copyPosition, {...flip, label: "Flip Board Orientation"}] as tool, i}
+            <button title={tool.label} aria-label={tool.label} aria-pressed={'checked' in tool ? Boolean(tool.checked) : undefined}
+              disabled={'disabled' in tool && Boolean(tool.disabled)} onclick={tool.run}>
+              <svelte:component this={[Grid, Notes, Copy, Flip][i]} size={12}/>
+            </button>
+          {/each}
+        </div>
         <div class="board-frame">
           <div class="board">
             {#each board as cell (cell.square)}
@@ -791,21 +888,23 @@
                 class:recent={cell.recent}
                 class="square"
                 aria-label={`${cell.square} ${cell.piece || 'empty'}${badge && highlight?.to === cell.square ? ', ' + badge.label : ''}`}
-                title={highlight?.to === cell.square ? badge?.explanation : undefined}
+                title={highlight?.to === cell.square ? badge?.explanation ?? book?.name : undefined}
                 onclick={() => chooseSquare(cell.square)}
               >
                 {#if cell.piece}
-                  <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.piece}</span>
+                  <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.symbol}</span>
                 {/if}
                 {#if badge && highlight?.to === cell.square && cell.piece}
                   {#key current}
                     <span class="quality" aria-hidden="true">{symbols[badge.label]}</span>
                   {/key}
+                {:else if book && highlight?.to === cell.square && cell.piece}
+                  <span class="book" aria-hidden="true">▤</span>
                 {/if}
-                {#if cell.square[0] === 'a'}
+                {#if coordinates && cell.square[0] === (blackPerspective ? 'h' : 'a')}
                   <span class="rank-label">{cell.square[1]}</span>
                 {/if}
-                {#if cell.square[1] === '1'}
+                {#if coordinates && cell.square[1] === (blackPerspective ? '8' : '1')}
                   <span class="file-label">{cell.square[0]}</span>
                 {/if}
               </button>
@@ -813,22 +912,61 @@
           </div>
         </div>
 
-        <div class="player-strip">
-          <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'You · Local board'}</span></div>
-          <span class="clock">{formatClock(whiteClockMs - (runningColor === "w" ? elapsedMs : 0))}</span>
+      </section>
+
+      <aside class="side-panel">
+        <div class="player-strip opponent" class:turn={fen.split(" ")[1] === "b"}>
+          <div class="avatar black"></div>
+          <div class="player-info"><strong>Black</strong>{#if onlineSnapshot}<span>{onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
+          <span class="clock">{onlineGameId || timed ? formatClock(remainingBlack) : '—'}</span>
         </div>
-        <div class="board-actions">
-          <button class="secondary" onclick={undoMove} disabled={reviewing || history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
-          <button class="secondary" onclick={() => resetGame()} disabled={Boolean(onlineGameId)}><RotateCcw size={16} /> New game</button>
-          <button class="text-action" onclick={copyFen}>Copy FEN</button>
+
+        <div class="player-strip" class:turn={fen.split(" ")[1] === "w"}>
+          <div class="avatar white"></div>
+          <div class="player-info"><strong>White</strong>{#if onlineSnapshot}<span>{onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
+          <span class="clock">{onlineGameId || timed ? formatClock(remainingWhite) : '—'}</span>
+        </div>
+        <div class="control-caption">{onlineGameId ? 'Online' : localControl}</div>
+        <div class="details">
+        <div class="move-section">
+          <div class="section-title"><span>Move History</span><span>{history.length} ply</span></div>
+        <div class="transport">
+          {#each transport as action, i}
+            <button disabled={action.disabled} onclick={action.run} aria-label={action.label} title={action.label + ' (' + action.shortcut + ')'}>
+              <svelte:component this={[First, Previous, Next, Latest][i]} size={12}/>
+            </button>
+          {/each}
+        </div>
+          {#if history.length === 0}
+            <p class="empty-state">Your moves will appear here.</p>
+          {:else}
+            <ol class="move-list">
+              {#each Array.from({ length: Math.ceil(history.length / 2) }) as _, i}
+                <li>
+                  <span>{String(i + 1).padStart(2, '0')}</span>
+                  {#each [i * 2, i * 2 + 1] as ply}
+                    {@const rating = allowed && enabled ? frames[ply]?.badge : undefined}
+                    {#if history[ply] && allowed}
+                      <button class="review-move" aria-current={index === ply ? 'step' : undefined}
+                        title={rating?.explanation} aria-label={history[ply] + (rating ? ', ' + rating.explanation : bookMoves[ply] ? ', book move' : '')}
+                        onclick={() => showMove(ply)}>
+                        {history[ply]} {#if rating}{symbols[rating.label]}{:else if bookMoves[ply]}<small aria-hidden="true">▤</small>{/if}
+                      </button>
+                    {:else}
+                      <strong>{history[ply] ?? ''}</strong>
+                    {/if}
+                  {/each}
+                  {#if badge && Math.floor(index / 2) === i}
+                    <div class="move-explanation">{history[index]} · {badge.explanation}</div>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
+          {/if}
         </div>
         {#if allowed}
-          <label class="analysis-toggle"><input type="checkbox" bind:checked={enabled} />
-            Live move quality · Stockfish comparison
-          </label>
           {#if reviewing}
-            <button class="text-action" onclick={() => showMove(frames.length - 1)}>Return to latest move</button>
+            <button class="text-action" onclick={() => showMove(frames.length - 1)}>Resume Live Game</button>
           {/if}
           <div class="quality-note" aria-live="polite">
             {#if enabled && current}
@@ -842,15 +980,10 @@
             <button class="text-action" onclick={() => { premove = null; selected = null; }}>Cancel premove</button>
           </div>
         {/if}
-      </section>
-
-      <aside class="side-panel">
-        <div class="panel-heading">
-          <div><p class="eyebrow">CURRENT GAME</p><h2>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'Local game'}</h2></div>
-          <span class="status-dot"></span>
-        </div>
-        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <details bind:this={matchmaking} open={Boolean(queueMessage || inviteLink || onlineGameId || (accountError && PUBLIC_CLERK_PUBLISHABLE_KEY))} class:active-online={Boolean(onlineGameId || queueMessage || inviteLink)}>
+          <summary>Online Play</summary>
         <div class="matchmaking">
+          {#if !signedIn}<button class="account-button" onclick={openSignIn}>Join / Sign in</button>{/if}
           <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
           <label for="queue-pool">Time control</label>
           <select id="queue-pool" bind:value={queuePool} disabled={Boolean(onlineGameId)}>
@@ -887,35 +1020,14 @@
           {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
           {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
         </div>
-        <div class="move-section">
-          <div class="section-title"><span>MOVE HISTORY</span><span>{history.length} plies</span></div>
-          {#if history.length === 0}
-            <p class="empty-state">Your moves will appear here.</p>
-          {:else}
-            <ol class="move-list">
-              {#each Array.from({ length: Math.ceil(history.length / 2) }) as _, i}
-                <li>
-                  <span>{i + 1}.</span>
-                  {#each [i * 2, i * 2 + 1] as ply}
-                    {@const rating = allowed && enabled ? frames[ply]?.badge : undefined}
-                    {#if history[ply] && allowed}
-                      <button class="review-move" aria-current={index === ply ? 'step' : undefined}
-                        title={rating?.explanation} aria-label={history[ply] + (rating ? ', ' + rating.explanation : '')}
-                        onclick={() => showMove(ply)}>
-                        {history[ply]} {rating ? symbols[rating.label] : ''}
-                      </button>
-                    {:else}
-                      <strong>{history[ply] ?? ''}</strong>
-                    {/if}
-                  {/each}
-                  {#if badge && Math.floor(index / 2) === i}
-                    <div class="move-explanation">{history[index]} · {badge.explanation}</div>
-                  {/if}
-                </li>
-              {/each}
-            </ol>
-          {/if}
-        </div>
+    {#if accountError}
+      <p class="account-message" role="status">{accountError}</p>
+    {:else if signedIn && apiConnected}
+      <p class="account-message connected" role="status"><ShieldCheck size={14} /> Signed in to the Epsilon Chess federation as {profile?.username ?? accountName}.</p>
+    {:else if signedIn}
+      <p class="account-message" role="status">Signed in with Clerk. Connecting to Epsilon Chess Online…</p>
+    {/if}
+
         <div class="panel-footer">
           <div class="engine-label"><span class="engine-dot"></span> EPSILON FEDERATION</div>
           <p>Clerk secures your account. Epsilon Chess owns your player profile, games, ratings, matchmaking, and tournaments. Online games are validated by Epsilon Engine on the server.</p>
@@ -964,9 +1076,11 @@
             </div>
           {/if}
         </div>
+        </details>
+        </div>
       </aside>
     </div>
 
-    <footer><span>© 2026 EPSILON CHESS</span><span>BUILT FOR THE LOVE OF THE GAME</span></footer>
+    <footer><a href="/tournaments">Tournaments</a><a href="https://epsilonchess.org">About Epsilon Chess</a></footer>
   </main>
 </div>

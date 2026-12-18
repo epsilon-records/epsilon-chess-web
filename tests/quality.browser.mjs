@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await chromium.launch(process.env.CHROME_PATH
+    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
 try {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   await page.goto('http://127.0.0.1:4173/');
-  await page.locator('.account-message').waitFor();
+  await page.locator('.account-message').waitFor({state:'attached'});
   const square = name => page.locator('.square[aria-label^="' + name + ' "]');
-  const toggle = page.getByLabel(/Live move quality/);
-  await toggle.check();
+  const toggle = page.getByRole('button',{name:/Live Move Quality/});
+  await toggle.click();
   await square('e2').click();
   await square('e4').click();
   const badge = square('e4').locator('.quality');
@@ -30,13 +31,14 @@ try {
   const explanation = page.locator('.move-explanation');
   assert.equal(await explanation.innerText(), 'e4 · ' + await page.locator('.quality-note').innerText());
   assert.ok(await explanation.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
-  await page.getByText('Return to latest move').click();
-  await page.getByText('Take back', {exact:true}).click();
+  await page.getByText('Resume Live Game').click();
+  await page.getByRole('button', {name:'Take Back Move'}).click();
   assert.equal(await badge.innerText(), symbol);
-  await toggle.uncheck();
+  await toggle.click();
   assert.equal(await page.locator('.quality, .move-explanation').count(), 0);
-  await toggle.check();
-  await page.getByText('New game', {exact:true}).click();
+  await toggle.click();
+  await page.getByRole('button', {name:'New Game',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Local Two-Player Game'}).click();
   assert.equal(await page.locator('.quality, .review-move').count(), 0);
 } finally {
   await browser.close();
