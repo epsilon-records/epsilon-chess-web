@@ -18,8 +18,13 @@ try {
   assert.ok((await page.locator('.review-move').first().innerText()).includes(symbol));
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    const box = await square('e4').boundingBox();
-    const mark = await badge.boundingBox();
+    // A wrapping toolbar resizes the board. Read both rectangles in the same frame.
+    await page.waitForFunction(() => {
+      const header = document.querySelector('.topbar');
+      return document.querySelector('.play').style.getPropertyValue('--top-height') === header.offsetHeight + 'px';
+    });
+    const [box, mark] = await badge.evaluate(el =>
+      [el.parentElement, el].map(node => node.getBoundingClientRect().toJSON()));
     assert.ok(mark.x >= box.x + box.width / 2 && mark.x + mark.width <= box.x + box.width + 1);
     assert.ok(mark.y >= box.y && mark.y < box.y + box.height / 2);
   }

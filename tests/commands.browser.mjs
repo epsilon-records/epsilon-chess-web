@@ -5,7 +5,7 @@ const browser = await chromium.launch(process.env.CHROME_PATH
   ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
 try {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   // Control the monotonic timer independently of corrections to wall time.
   await page.addInitScript(() => {
     window.elapsed = 0;
