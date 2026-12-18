@@ -194,6 +194,7 @@
             void loadFederationProfile();
           } else {
             sessionVersion++;
+            inviteLink = '';
             profile = null;
             premove = null;
             selected = null;
@@ -213,7 +214,9 @@
     async function loadFederationProfile() {
       if (!api) return;
       try {
-        [profile, ratings, ratingHistory] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
+        const account = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
+        if (disposed || !signedIn) return;
+        [profile, ratings, ratingHistory] = account;
         if (ratings.length && !ratings.some((rating) => rating.pool === selectedRatingPool)) selectedRatingPool = ratings[0].pool;
         profileUsername = profile.username;
         profileDisplayName = profile.displayName;
@@ -225,18 +228,24 @@
         const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
         if (inviteToken && !inviteProcessed) {
           inviteProcessed = true;
+          const version = sessionVersion;
           try {
             const accepted = await api.acceptInvitation(inviteToken);
+            if (!currentSession(version)) return;
             const snapshot = await api.getGame(accepted.gameId);
+            if (!currentSession(version) || snapshot.gameId !== accepted.gameId) return;
             applyOnlineSnapshot(snapshot);
             void connectLive(accepted.gameId);
             queueMessage = 'Invitation accepted. Game started.';
           } catch (error) {
+            if (!currentSession(version)) return;
             queueMessage = error instanceof Error ? error.message : 'Unable to accept this invitation.';
           } finally {
             const url = new URL(window.location.href);
-            url.hash = '';
-            window.history.replaceState({}, '', url.toString());
+            if (new URLSearchParams(url.hash.slice(1)).get('invite') === inviteToken) {
+              url.hash = '';
+              window.history.replaceState({}, '', url.toString());
+            }
           }
         }
         const gameId = new URLSearchParams(window.location.search).get('game');
@@ -339,11 +348,15 @@
     }
   }
 
+  function currentSession(version: number) {
+    return signedIn && version === sessionVersion;
+  }
+
   async function refreshOnlineState() {
     if (!api || !signedIn || queueBusy || inviteBusy) return;
     const version = sessionVersion;
     const poll = ++nextPoll;
-    const stale = () => !signedIn || version !== sessionVersion || poll < lastQueueReply;
+    const stale = () => !currentSession(version) || poll < lastQueueReply;
     try {
       if (onlineSnapshot?.status === 'completed') return;
       if (onlineGameId) {
@@ -366,8 +379,9 @@
         if (dismissedMatches.has(queue.gameId)) return;
         const snapshot = await api.getGame(queue.gameId);
         // Another poll can confirm the same match while this request is in flight.
-        if (version !== sessionVersion || !signedIn || queueCandidate !== queue.gameId ||
-            snapshot.gameId !== queue.gameId) return;
+        // A faster reply for that same ID may already have dismissed a completed game.
+        if (!currentSession(version) || queueCandidate !== queue.gameId ||
+            snapshot.gameId !== queue.gameId || dismissedMatches.has(snapshot.gameId)) return;
         // Passive discovery must never replace a local board with a historical match.
         if (snapshot.status === 'completed') {
           dismissedMatches.add(snapshot.gameId);
@@ -405,7 +419,8 @@
 
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
     if (onlineGameId === snapshot.gameId &&
-        (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot))) return;
+        (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot) ||
+          (onlineSnapshot?.status === 'completed' && snapshot.status !== 'completed'))) return;
     if (onlineGameId !== snapshot.gameId) {
       clearSession();
       localOutcome = null;
@@ -533,7 +548,7 @@
       openSignIn();
       return;
     }
-    sessionVersion++;
+    const version = ++sessionVersion;
     inviteBusy = true;
     try {
       const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
@@ -543,12 +558,14 @@
         incrementMs: 0,
         expiresInHours: 24
       });
+      if (!currentSession(version)) return;
       const snapshot = await api.getGame(invitation.gameId);
+      if (!currentSession(version) || snapshot.gameId !== invitation.gameId) return;
       applyOnlineSnapshot(snapshot);
       inviteLink = `${window.location.origin}/#invite=${encodeURIComponent(invitation.token)}`;
       queueMessage = 'Private game created. Share the invitation link to start playing.';
     } catch (error) {
-      queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
+      if (currentSession(version)) queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
     } finally {
       inviteBusy = false;
     }

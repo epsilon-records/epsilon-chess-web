@@ -281,6 +281,9 @@ try {
     await cancel(player).waitFor({ state: 'hidden' });
     assert.deepEqual(await commands(player), expected ? [[expected, 6]] : []);
     if (action === 'completed') {
+      // A stale active update cannot reopen a terminal match, even at the same version.
+      await notify(player, {...next,status:'active'});
+      assert.match(await player.locator('.game-status').innerText(),/Game over/);
       await player.getByRole('button',{name:'Game',exact:true}).click();
       const item = name => player.getByRole('menuitem',{name});
       for (const name of ['Local Two-Player Game','Online Game…','Time Control (next game)']) {
