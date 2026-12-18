@@ -22,7 +22,8 @@ try {
   const warmup = await fetch(origin, { signal: AbortSignal.timeout(60000) });
   assert.equal(warmup.status, 200);
   assert.match(await warmup.text(), /class="game-status"/);
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch(process.env.CHROME_PATH
+    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
   const pages = { w: await browser.newPage(), b: await browser.newPage() };
 
   const errors = [];
@@ -37,6 +38,9 @@ try {
     });
     await page.addInitScript(color => {
       window.posts = [];
+      window.queueReads = 0;
+      window.gameReads = [];
+      window.matchedId = 'test';
       window.snapshot = JSON.parse(new URLSearchParams(location.search).get('snapshot'));
       const fetch = window.fetch;
       window.fetch = (input, init) => {
@@ -44,20 +48,55 @@ try {
         if (!path.startsWith('/v1/')) return fetch(input, init);
         const reply = data => Promise.resolve(Response.json(data));
         switch (path) {
-          case '/v1/me': return reply({ id: color, username: color, displayName: color });
+          case '/v1/me': return reply({ id: color, username: 'player_with_a_very_long_username', displayName: color });
           case '/v1/me/ratings':
           case '/v1/me/ratings/history': return reply([]);
           case '/v1/ws-ticket': return reply({ ticket: 'test' });
           case '/v1/games/test/moves':
             window.posts.push(JSON.parse(init.body));
             return reply({});
-          case '/v1/games/test': return reply(window.snapshot);
+          case '/v1/matchmaking/queue':
+            window.queueReads++;
+            if (window.delayQueue) return new Promise(resolve => {
+              window.delayQueue = false;
+              window.releaseQueue = () => resolve(Response.json({gameId:'stale'}));
+            });
+            return reply({ gameId: window.matchedId, queued: false });
+          case '/v1/games/race':
+            return new Promise(resolve => {
+              window.raceReplies.push(snapshot => resolve(Response.json(snapshot)));
+            });
+          case '/v1/invitations':
+          case '/v1/invitations/accept':
+          case '/v1/games/invited': {
+            const gameRead = path === '/v1/games/invited';
+            if (gameRead) window.gameReads.push('invited');
+            const data = gameRead ? window.snapshot : {gameId:'invited',token:'mock-private-link'};
+            if (gameRead !== (new URLSearchParams(location.search).get('pause') === 'snapshot')) return reply(data);
+            return new Promise(resolve => {
+              window.finishInvitation = () => resolve(Response.json(data));
+            });
+          }
+          case '/v1/games/test':
+          case '/v1/games/fresh':
+          case '/v1/games/stale': {
+            const id = path.split('/').pop();
+            window.gameReads.push(id);
+            if (id === 'stale') return new Promise(resolve => {
+              window.releaseStale = () => resolve(Response.json({...window.snapshot, status:'active', gameId:id}));
+            });
+            return reply(window.snapshot);
+          }
           default: throw new Error(path);
         }
       };
-      // Only socket events advance the test game.
+      // Poll only when requested so delayed replies and socket events are deterministic.
       const interval = window.setInterval;
-      window.setInterval = (fn, ms, ...args) => ms === 2000 ? 0 : interval(fn, ms, ...args);
+      window.setInterval = (fn, ms, ...args) => {
+        if (ms !== 2000) return interval(fn, ms, ...args);
+        window.poll = fn;
+        return 0;
+      };
       const Socket = window.WebSocket;
       window.WebSocket = class {
         static CONNECTING = 0;
@@ -87,6 +126,76 @@ try {
   }
   const cancel = page => page.getByText('Cancel premove', { exact: true });
 
+  async function testQueueTransitions(page, active) {
+    const button = name => page.getByRole('button',{name,exact:true});
+    const poll = () => page.evaluate(() => window.poll());
+    const gameReads = () => page.evaluate(() => window.gameReads.length);
+    const before = await gameReads();
+    await tap(page,'d2d4');
+    await poll();
+    await poll();
+    assert.equal(await page.evaluate(() => window.queueReads),2);
+    assert.equal(await gameReads(),before,'dismissed match was fetched again');
+    assert.match(await page.locator('.review-move').innerText(),/^d4/);
+
+    // Both polls have passed the queue guard before either game request returns.
+    await page.evaluate(() => {
+      window.matchedId = 'race';
+      window.raceReplies = [];
+      window.first = window.poll();
+    });
+    await page.waitForFunction(() => window.raceReplies.length === 1);
+    await page.evaluate(() => { window.second = window.poll(); });
+    await page.waitForFunction(() => window.raceReplies.length === 2);
+    await page.evaluate(async snapshot => {
+      window.raceReplies[1]({...snapshot,gameId:'race',version:2,status:'completed'});
+      await window.second;
+      window.raceReplies[0]({...snapshot,gameId:'race',version:1,status:'active'});
+      await window.first;
+    }, active);
+    assert.equal(await page.locator('.game-status').innerText(),'Black to move.',
+      'late active v1 replaced the local board after completed v2');
+    assert.match(await page.locator('.review-move').innerText(),/^d4/);
+    await poll();
+    assert.equal(await page.evaluate(() => window.raceReplies.length),2);
+
+    // A snapshot requested for an older session must not replace the new local game.
+    await page.evaluate(() => { window.matchedId = 'stale'; window.pendingPoll = window.poll(); });
+    await page.waitForFunction(() => !!window.releaseStale);
+    await button('Game').click();
+    await page.getByRole('menuitem',{name:'Local Two-Player Game'}).click();
+    await page.evaluate(async () => { window.releaseStale(); await window.pendingPoll; });
+    await page.getByText('White to move.',{exact:true}).waitFor();
+
+    await button('Highlight Squares').click();
+    await square(page,'e4').click();
+    await button('Draw Move Arrows').click();
+    await tap(page,'e2e4');
+    await button('Edit Position Note').click();
+    await page.getByRole('dialog').getByRole('textbox').fill('Local note');
+    assert.equal(await page.locator('.marked, .annotations line').count(),2);
+    await page.evaluate(() => { window.delayQueue = true; window.oldQueue = window.poll(); });
+    await page.waitForFunction(() => !!window.releaseQueue);
+    await page.evaluate(snapshot => {
+      window.matchedId = 'fresh';
+      window.snapshot = {...snapshot,gameId:'fresh'};
+    }, active);
+    await poll();
+    await page.locator('.game-status').filter({hasText:'Live'}).waitFor();
+    const reads = await gameReads();
+    await page.evaluate(async () => { window.releaseQueue(); await window.oldQueue; });
+    assert.equal(await gameReads(),reads,'late queue reply must not start another fetch');
+    assert.equal(await page.locator('.marked, .annotations line, dialog[open]').count(),0);
+    for (const name of ['Draw Move Arrows','Highlight Squares','Edit Position Note','Live Move Quality · Stockfish comparison']) {
+      assert.ok(await button(name).isDisabled(),name);
+    }
+    await tap(page,'e7e5');
+    await cancel(page).waitFor();
+    await poll();
+    await cancel(page).waitFor();
+    assert.equal(await page.evaluate(() => window.posts.length),0);
+  }
+
   async function scenario(fen, opponentMove, queued, expected, action) {
     const game = new Chess(fen);
     const turn = game.turn();
@@ -106,6 +215,34 @@ try {
       await page.locator('.game-status').filter({ hasText: 'Live' }).waitFor();
     }
     assert.equal(await player.locator('.analysis-toggle, .quality').count(), 0);
+    assert.ok(await player.getByRole('button', {name:/Live Move Quality/}).isDisabled());
+    assert.ok(await player.getByRole('button', {name:'Take Back Move'}).isDisabled());
+    assert.equal(await player.locator('.book').count(), 0);
+    if (action === 'completed') {
+      for (const [width,height] of [[1240,820],[960,700]]) {
+        await player.setViewportSize({width,height});
+        await player.evaluate(() => window.scrollTo(0,0));
+        await player.waitForFunction(() => {
+          const board = document.querySelector('.board').getBoundingClientRect();
+          return board.bottom <= innerHeight && board.top >= document.querySelector('.topbar').getBoundingClientRect().bottom;
+        });
+        assert.ok(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.ok(await player.getByText('Sign out',{exact:true}).isVisible());
+        if (process.env.EVIDENCE) await player.screenshot({path:process.env.EVIDENCE+'/'+width+'x'+height+'-signed.png'});
+      }
+      const game = player.getByRole('button',{name:'Game',exact:true});
+      await game.click();
+      for (const name of ['Local Two-Player Game','Online Game…','Time Control (next game)','Resign…']) {
+        assert.ok(await player.getByRole('menuitem',{name}).isDisabled());
+      }
+      await player.keyboard.press('Escape');
+      await player.getByRole('button',{name:'File',exact:true}).click();
+      assert.ok(await player.getByRole('menuitem',{name:'Share Position…'}).isDisabled());
+      await player.keyboard.press('Escape');
+      assert.ok(await player.locator('#queue-pool').isDisabled());
+      assert.ok(await player.getByRole('button',{name:'Invite a friend'}).isDisabled());
+      assert.ok(await player.getByRole('button',{name:'Find opponent'}).isDisabled());
+    }
     await tap(player, opponentMove);
     assert.equal(await cancel(player).count(), 0);
     await square(player, queued.slice(0, 2)).click();
@@ -138,13 +275,62 @@ try {
     const move = game.move(opponentMove);
     await tap(opponent, opponentMove);
     assert.deepEqual(await commands(opponent), [[opponentMove, 5]]);
-    const next = { ...snapshot, status: action === 'completed' ? 'completed' : 'active', version: 6, currentFen: game.fen(), moves: [{ uci: opponentMove, san: move.san }] };
+    const next = { ...snapshot, status: action === 'completed' ? 'completed' : 'active', version: 6, initialFen: move.before, currentFen: game.fen(), moves: [{ uci: opponentMove, san: move.san, fenAfter: move.after }] };
     await notify(player, next);
     await notify(player, next);
     await cancel(player).waitFor({ state: 'hidden' });
     assert.deepEqual(await commands(player), expected ? [[expected, 6]] : []);
+    if (action === 'completed') {
+      // A stale active update cannot reopen a terminal match, even at the same version.
+      await notify(player, {...next,status:'active'});
+      assert.match(await player.locator('.game-status').innerText(),/Game over/);
+      await player.getByRole('button',{name:'Game',exact:true}).click();
+      const item = name => player.getByRole('menuitem',{name});
+      for (const name of ['Local Two-Player Game','Online Game…','Time Control (next game)']) {
+        assert.ok(await item(name).isEnabled(), name + ' should be available after completion');
+      }
+      await item('Online Game…').click();
+      for (const selector of ['#queue-pool', '#queue-mode']) assert.ok(await player.locator(selector).isEnabled());
+      for (const name of ['Find opponent', 'Invite a friend']) assert.ok(await player.getByRole('button',{name}).isEnabled());
+      await player.getByRole('button',{name:'First Position'}).click();
+      await player.getByRole('button',{name:'Game',exact:true}).click();
+      await item('Local Two-Player Game').click();
+      await player.getByText('White to move.',{exact:true}).waitFor();
+      assert.equal(await player.locator('.review-move').count(),0);
+      await testQueueTransitions(player, snapshot);
+    }
     assert.deepEqual(errors, []);
     console.log('passed', color, opponentMove, queued, action ?? expected ?? 'illegal');
+  }
+
+  async function signOutDuringInvitation(action, pause) {
+    const page = pages.w;
+    const snapshot = {gameId:'invited',version:1,status:action === 'create' ? 'waiting' : 'active',
+      currentFen:new Chess().fen(),moves:[],whitePlayerId:'w',blackPlayerId:'b',
+      whiteClockMs:600000,blackClockMs:600000};
+    const params = new URLSearchParams({pause,snapshot:JSON.stringify(snapshot)});
+    await page.goto(origin + '/?' + params + (action === 'accept' ? '#invite=mock' : ''));
+    const button = name => page.getByRole('button',{name,exact:true});
+    await button('Sign out').waitFor();
+    if (action === 'create') {
+      await button('Game').click();
+      await page.getByRole('menuitem',{name:'Online Game…'}).click();
+      await button('Invite a friend').click();
+    }
+    await page.waitForFunction(() => !!window.finishInvitation);
+    await button('Sign out').click();
+    await button('Sign out').waitFor({state:'hidden'});
+    await page.evaluate(async () => {
+      window.finishInvitation();
+      // Flush fetch, JSON parsing and the Svelte update before checking for side effects.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await page.locator('.game-status').innerText(),'White to move.',action + ' ' + pause);
+    assert.equal(await page.locator('#invite-link').count(),0);
+    assert.equal(await page.evaluate(() => !!window.socket),false);
+    assert.deepEqual(await page.evaluate(() => window.gameReads),pause === 'snapshot' ? ['invited'] : []);
+    assert.deepEqual(errors,[]);
+    console.log('passed sign-out during',action,pause);
   }
 
   await scenario(undefined, 'e2e4', 'e7e5', 'e7e5');
@@ -154,6 +340,9 @@ try {
   await scenario('4k2r/8/8/8/8/8/8/R3K3 w k - 0 1', 'a1a8', 'e8g8', null);
   for (const action of ['cancel', 'disconnect', 'signout', 'completed']) {
     await scenario(undefined, 'e2e4', 'e7e5', null, action);
+  }
+  for (const action of ['create','accept']) {
+    for (const pause of ['invitation','snapshot']) await signOutDuringInvitation(action,pause);
   }
 } finally {
   await browser?.close();

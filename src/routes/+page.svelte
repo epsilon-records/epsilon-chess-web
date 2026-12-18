@@ -3,9 +3,19 @@
   import { analyze, duplicateReview, reviewAllowed, symbols, type Frame } from '../lib/quality';
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
+  import { localEnding, localPgn, type LocalEnding } from '../lib/localResult';
   import { resolvePremove, type QueuedPremove } from '../lib/premove';
-  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-  import Undo2 from '@lucide/svelte/icons/undo-2';
+  import Commands from '../lib/Commands.svelte';
+  import First from '@lucide/svelte/icons/skip-back';
+  import Eraser from '@lucide/svelte/icons/eraser';
+  import { arrowLine, drawArrow, emptyMarks, toggleSquare, type Marks, type Mode } from '../lib/annotations';
+  import Notes from '@lucide/svelte/icons/clipboard-list';
+  import Grid from '@lucide/svelte/icons/square-dashed';
+  import Arrow from '@lucide/svelte/icons/arrow-up-right';
+  import Previous from '@lucide/svelte/icons/chevron-left';
+  import Next from '@lucide/svelte/icons/chevron-right';
+  import Latest from '@lucide/svelte/icons/skip-forward';
+  import './play.css';
   import WifiOff from '@lucide/svelte/icons/wifi-off';
   import UserRound from '@lucide/svelte/icons/user-round';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -48,12 +58,30 @@
   let inviteLink = '';
   let inviteProcessed = false;
   let onlineGameId: string | null = null;
+  // The queue may keep returning matched_game_id after the match has ended.
+  const dismissedMatches = new Set<string>();
+  let sessionVersion = 0;
+  let nextPoll = 0;
+  let lastQueueReply = 0;
+  let queueCandidate: string | null = null;
   let onlineVersion = 0;
   let onlineSnapshot: GameSnapshot | null = null;
+  const controls = ['Untimed', 'Blitz · 5+0'] as const;
+  let nextControl: typeof controls[number] = 'Untimed';
+  let localControl: typeof controls[number] = 'Untimed';
+  let openings = new Map<string, {name:string; eco:string}>();
+  $: bookMoves = allowed ? frames.map(frame => openings.get(frame.after.split(' ').slice(0,4).join(' '))) : [];
+  $: opening = index >= 0 ? bookMoves.slice(0,index + 1).findLast(Boolean) : undefined;
+  $: book = bookMoves[index];
   let whiteClockMs = 600_000;
   let blackClockMs = 600_000;
   let clockSyncedAt = Date.now();
   let clockNow = Date.now();
+  let localOutcome: LocalEnding | null = null;
+  let confirmResign: HTMLDialogElement;
+  let shareDialog: HTMLDialogElement;
+  let shareUrl = '';
+  let topHeight = 53;
   let timeoutClaimPending = false;
   let lastTimeoutClaimAt = 0;
   let liveSocket: WebSocket | null = null;
@@ -68,6 +96,7 @@
   type BoardCell = {
     square: string;
     piece: string;
+    symbol: string;
     color: 'w' | 'b' | undefined;
     dark: boolean;
     active: boolean;
@@ -93,8 +122,8 @@
   $: current = allowed ? frames[index] : undefined;
   $: badge = enabled ? current?.badge : undefined;
   $: reviewing = allowed && review !== null;
-  $: position = reviewing && current ? new Chess(current.after) : game;
-  $: highlight = current ? { from: current.uci.slice(0, 2), to: current.uci.slice(2, 4) } : lastMove;
+  $: position = reviewing ? new Chess(current?.after ?? frames[0]?.before) : game;
+  $: highlight = current ? { from: current.uci.slice(0, 2), to: current.uci.slice(2, 4) } : reviewing ? null : lastMove;
   $: startSearch(enabled && allowed ? current : undefined);
 
   function startSearch(frame?: Frame) {
@@ -111,18 +140,27 @@
   }
 
   function showMove(i: number) {
+    if (!allowed || i < -1 || i >= frames.length) return;
     selected = null;
+    setMode(null);
     review = i === frames.length - 1 ? null : i;
   }
 
   onMount(() => {
+    void import('../lib/openings.tsv?raw').then(({default: data}) => {
+      const entries = new Map<string, {name:string; eco:string}>();
+      for (const row of data.split('\n')) {
+        const [position, eco, name] = row.split('\t');
+        if (name) entries.set(position, {eco, name});
+      }
+      openings = entries;
+    }).catch(() => { /* Keep play available when the optional opening index is offline. */ });
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
-    const pollTimer = window.setInterval(() => {
-      void refreshOnlineState();
-    }, 2000);
+    const pollTimer = window.setInterval(refreshOnlineState, 2000);
     const clockTimer = window.setInterval(() => {
-      clockNow = Date.now();
+      if (onlineGameId) clockNow = Date.now();
+      else updateBlitz();
       void maybeClaimTimeout();
     }, 250);
 
@@ -155,6 +193,8 @@
           if (user) {
             void loadFederationProfile();
           } else {
+            sessionVersion++;
+            inviteLink = '';
             profile = null;
             premove = null;
             selected = null;
@@ -174,7 +214,9 @@
     async function loadFederationProfile() {
       if (!api) return;
       try {
-        [profile, ratings, ratingHistory] = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
+        const account = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
+        if (disposed || !signedIn) return;
+        [profile, ratings, ratingHistory] = account;
         if (ratings.length && !ratings.some((rating) => rating.pool === selectedRatingPool)) selectedRatingPool = ratings[0].pool;
         profileUsername = profile.username;
         profileDisplayName = profile.displayName;
@@ -186,24 +228,32 @@
         const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
         if (inviteToken && !inviteProcessed) {
           inviteProcessed = true;
+          const version = sessionVersion;
           try {
             const accepted = await api.acceptInvitation(inviteToken);
+            if (!currentSession(version)) return;
             const snapshot = await api.getGame(accepted.gameId);
+            if (!currentSession(version) || snapshot.gameId !== accepted.gameId) return;
             applyOnlineSnapshot(snapshot);
             void connectLive(accepted.gameId);
             queueMessage = 'Invitation accepted. Game started.';
           } catch (error) {
+            if (!currentSession(version)) return;
             queueMessage = error instanceof Error ? error.message : 'Unable to accept this invitation.';
           } finally {
             const url = new URL(window.location.href);
-            url.hash = '';
-            window.history.replaceState({}, '', url.toString());
+            if (new URLSearchParams(url.hash.slice(1)).get('invite') === inviteToken) {
+              url.hash = '';
+              window.history.replaceState({}, '', url.toString());
+            }
           }
         }
         const gameId = new URLSearchParams(window.location.search).get('game');
         if (gameId && !onlineGameId) {
+          const version = sessionVersion;
           try {
             const snapshot = await api.getGame(gameId);
+            if (!signedIn || version !== sessionVersion || snapshot.gameId !== gameId) return;
             applyOnlineSnapshot(snapshot);
             void connectLive(gameId);
             queueMessage = 'Tournament game loaded.';
@@ -225,6 +275,7 @@
     return () => {
       cancelSearch?.();
       disposed = true;
+      sessionVersion++;
       unsubscribe?.();
       window.clearInterval(pollTimer);
       window.clearInterval(clockTimer);
@@ -239,7 +290,7 @@
     liveConnecting = true;
     try {
       const ticket = await api.createWebSocketTicket();
-      if (gameId !== onlineGameId) return;
+      if (gameId !== onlineGameId || !signedIn) return;
       const endpoint = new URL('/v1/ws', PUBLIC_API_BASE_URL);
       endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
       endpoint.searchParams.set('ticket', ticket.ticket);
@@ -248,6 +299,7 @@
       const socket = new WebSocket(endpoint);
       liveSocket = socket;
       socket.onopen = () => {
+        if (liveSocket !== socket || gameId !== onlineGameId) return;
         liveConnected = true;
         socket.send(JSON.stringify({ type: 'ack', version: onlineVersion }));
       };
@@ -296,27 +348,47 @@
     }
   }
 
+  function currentSession(version: number) {
+    return signedIn && version === sessionVersion;
+  }
+
   async function refreshOnlineState() {
-    if (!api || !signedIn || queueBusy) return;
+    if (!api || !signedIn || queueBusy || inviteBusy) return;
+    const version = sessionVersion;
+    const poll = ++nextPoll;
+    const stale = () => !currentSession(version) || poll < lastQueueReply;
     try {
+      if (onlineSnapshot?.status === 'completed') return;
       if (onlineGameId) {
         const previousStatus = onlineSnapshot?.status;
         const requestedGameId = onlineGameId;
         const snapshot = await api.getGame(requestedGameId);
-        if (onlineGameId !== requestedGameId || !signedIn) return;
+        if (stale() || onlineGameId !== requestedGameId || snapshot.gameId !== requestedGameId) return;
         refreshOnlineSnapshot(snapshot);
         if (previousStatus === 'active' && snapshot.status === 'completed') {
           await refreshRatings();
         }
-        void connectLive(onlineGameId);
+        if (!stale() && snapshot.status !== 'completed') void connectLive(requestedGameId);
         return;
       }
       const queue = await api.getQueueStatus();
+      if (stale()) return;
+      lastQueueReply = poll;
+      queueCandidate = queue.gameId ?? null;
       if (queue.gameId) {
-        onlineGameId = queue.gameId;
+        if (dismissedMatches.has(queue.gameId)) return;
         const snapshot = await api.getGame(queue.gameId);
+        // Another poll can confirm the same match while this request is in flight.
+        // A faster reply for that same ID may already have dismissed a completed game.
+        if (!currentSession(version) || queueCandidate !== queue.gameId ||
+            snapshot.gameId !== queue.gameId || dismissedMatches.has(snapshot.gameId)) return;
+        // Passive discovery must never replace a local board with a historical match.
+        if (snapshot.status === 'completed') {
+          dismissedMatches.add(snapshot.gameId);
+          return;
+        }
         applyOnlineSnapshot(snapshot);
-        void connectLive(queue.gameId);
+        void connectLive(snapshot.gameId);
         queueMessage = 'Matched. Game in progress.';
       } else if (queue.queued) {
         queueMessage = 'Searching for an opponent…';
@@ -324,7 +396,7 @@
         queueMessage = '';
       }
     } catch (error) {
-      queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
+      if (!stale()) queueMessage = error instanceof Error ? error.message : 'Unable to refresh online status.';
     }
   }
 
@@ -347,7 +419,15 @@
 
   function applyOnlineSnapshot(snapshot: GameSnapshot) {
     if (onlineGameId === snapshot.gameId &&
-        (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot))) return;
+        (snapshot.version < onlineVersion || duplicateReview(onlineSnapshot, snapshot) ||
+          (onlineSnapshot?.status === 'completed' && snapshot.status !== 'completed'))) return;
+    if (onlineGameId !== snapshot.gameId) {
+      clearSession();
+      localOutcome = null;
+      liveSocket?.close();
+      liveSocket = null;
+      liveConnected = false;
+    }
     if (onlineGameId !== snapshot.gameId || snapshot.status !== 'active') premove = null;
     const queued = premove;
     onlineSnapshot = snapshot;
@@ -395,8 +475,42 @@
     return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
-  $: runningColor = onlineSnapshot?.status === 'active' ? fen.split(' ')[1] : null;
-  $: elapsedMs = clockNow - clockSyncedAt;
+  $: completed = Boolean(onlineGameId && allowed);
+  $: blocked = !allowed || queueBusy || inviteBusy;
+  $: timed = !onlineGameId && localControl !== 'Untimed';
+  $: runningColor = onlineSnapshot?.status === 'active' || (timed && history.length && !localOutcome && !game.isGameOver())
+    ? fen.split(' ')[1] : null;
+  $: remainingWhite = whiteClockMs - (runningColor === 'w' ? elapsedMs : 0);
+  $: remainingBlack = blackClockMs - (runningColor === 'b' ? elapsedMs : 0);
+  $: elapsedMs = Math.max(0, clockNow - clockSyncedAt);
+
+  function finishLocal(reason: 'timeout' | 'resign') {
+    localOutcome = localEnding(game, reason);
+    selected = null;
+    confirmResign.close();
+  }
+
+  // Local time is monotonic. Freeze the losing clock and result in the same tick.
+  function updateBlitz() {
+    if (!timed || !runningColor || localOutcome) return 0;
+    clockNow = performance.now();
+    const spent = Math.max(0, clockNow - clockSyncedAt);
+    if (spent >= (runningColor === 'w' ? whiteClockMs : blackClockMs)) {
+      if (runningColor === 'w') whiteClockMs = 0;
+      else blackClockMs = 0;
+      finishLocal('timeout');
+    }
+    return spent;
+  }
+
+  function resign() {
+    if (!history.length || onlineGameId || reviewing || game.isGameOver() || localOutcome) return;
+    const spent = updateBlitz();
+    if (localOutcome) return;
+    if (game.turn() === 'w') whiteClockMs -= spent;
+    else blackClockMs -= spent;
+    finishLocal('resign');
+  }
 
   function formatClock(remainingMs: number): string {
     const seconds = Math.ceil(Math.max(0, remainingMs) / 1000);
@@ -434,6 +548,7 @@
       openSignIn();
       return;
     }
+    const version = ++sessionVersion;
     inviteBusy = true;
     try {
       const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
@@ -443,12 +558,14 @@
         incrementMs: 0,
         expiresInHours: 24
       });
+      if (!currentSession(version)) return;
       const snapshot = await api.getGame(invitation.gameId);
+      if (!currentSession(version) || snapshot.gameId !== invitation.gameId) return;
       applyOnlineSnapshot(snapshot);
       inviteLink = `${window.location.origin}/#invite=${encodeURIComponent(invitation.token)}`;
       queueMessage = 'Private game created. Share the invitation link to start playing.';
     } catch (error) {
-      queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
+      if (currentSession(version)) queueMessage = error instanceof Error ? error.message : 'Unable to create a private game.';
     } finally {
       inviteBusy = false;
     }
@@ -456,6 +573,7 @@
 
   async function revokeInvitation() {
     if (!api || !onlineGameId || onlineSnapshot?.status !== 'waiting') return;
+    sessionVersion++;
     inviteBusy = true;
     try {
       await api.revokeInvitation(onlineGameId);
@@ -484,12 +602,22 @@
       openSignIn();
       return;
     }
+    sessionVersion++;
     queueBusy = true;
     try {
+      const version = sessionVersion;
       const result = await api.joinQueue(queuePool, queueMode);
+      if (!signedIn || version !== sessionVersion) return;
+      if (onlineSnapshot?.status === 'completed') resetGame();
+      if (result.gameId && dismissedMatches.has(result.gameId)) {
+        queueMessage = 'Searching for an opponent…';
+        return;
+      }
       queueMessage = result.gameId ? 'Opponent found. Loading game…' : 'Searching for an opponent…';
       if (result.gameId) {
+        const matchVersion = sessionVersion;
         const snapshot = await api.getGame(result.gameId);
+        if (!signedIn || matchVersion !== sessionVersion || snapshot.gameId !== result.gameId) return;
         applyOnlineSnapshot(snapshot);
         void connectLive(result.gameId);
         queueMessage = 'Matched. Game in progress.';
@@ -503,6 +631,7 @@
 
   async function cancelQueue() {
     if (!api) return;
+    sessionVersion++;
     queueBusy = true;
     try {
       await api.leaveQueue();
@@ -575,8 +704,118 @@
     await clerk?.signOut();
   }
 
+  let perspective: 'white' | 'black' | 'auto' = 'auto';
+  function setPerspective(value: typeof perspective) { perspective = value; }
+  let sidebar: number | undefined;
+  let settings: HTMLDialogElement;
+  let noteEditor: HTMLDialogElement;
+  let noteDraft = '';
+  let mode: Mode = null;
+  let arrowStart = '';
+  let annotations = new Map<string, Marks>();
+  $: displayedFen = reviewing ? position.fen() : fen;
+  $: marks = (allowed ? annotations.get(displayedFen) : undefined) ?? emptyMarks();
+
+  function clearSession() {
+    sessionVersion++;
+    if (onlineSnapshot?.status === 'completed') dismissedMatches.add(onlineSnapshot.gameId);
+    annotations = new Map();
+    mode = null;
+    arrowStart = noteDraft = shareUrl = '';
+    settings?.close();
+    noteEditor?.close();
+    shareDialog?.close();
+    confirmResign?.close();
+  }
+
+  function storeMarks(value: Marks) {
+    if (!allowed) return;
+    annotations.set(displayedFen, value);
+    annotations = annotations;
+  }
+
+  function setMode(value: Mode) {
+    selected = null;
+    arrowStart = '';
+    mode = mode === value ? null : value;
+  }
+
+  function editNote() {
+    noteDraft = marks.note;
+    noteEditor.showModal();
+  }
+
+  $: annotationTools = [
+    {label:'Highlight Squares', checked:mode === 'square', disabled:!allowed, run: () => setMode('square')},
+    {label:'Edit Position Note', disabled:!allowed, run:editNote},
+    {label:'Clear Position Annotations', disabled:!allowed || !(marks.note || marks.arrows.length || marks.squares.length),
+      run: () => { storeMarks(emptyMarks()); setMode(null); }},
+    {label:'Draw Move Arrows', checked:mode === 'arrow', disabled:!allowed, run: () => setMode('arrow')}
+  ];
+  let coordinates = true;
+  $: blackPerspective = perspective === 'auto' ? Boolean(onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id) : perspective === 'black';
+  $: undo = { label: 'Take Back Move', run: undoMove, disabled: Boolean(localOutcome) || timed || reviewing || !history.length || Boolean(onlineGameId) };
+  function flipBoard() { perspective = blackPerspective ? 'white' : 'black'; }
+  const flip = { label: 'Flip Board', run: flipBoard };
+  function toggleAnalysis() { enabled = !enabled; }
+  $: analysis = { label: 'Live Move Quality · Stockfish comparison', run: toggleAnalysis, disabled: !allowed, checked: allowed && enabled };
+  $: local = { label: 'Local Two-Player Game', run: () => resetGame(), disabled: blocked };
+  $: transport = [
+    {label:'First Position', run: () => showMove(-1), disabled: !allowed || index < 0, shortcut:'Home'},
+    {label:'Previous Move', run: () => showMove(index - 1), disabled: !allowed || index < 0, shortcut:'←'},
+    {label:'Next Move', run: () => showMove(index + 1), disabled: !reviewing, shortcut:'→'},
+    {label:'Latest Move', run: () => showMove(frames.length - 1), disabled: !reviewing, shortcut:'End'}
+  ];
+  $: online = {label:'Online Game…', run: () => {
+    matchmaking.open = true;
+    document.getElementById('queue-pool')?.focus();
+  }, disabled:blocked};
+  let matchmaking: HTMLDetailsElement;
+  $: copyPgn = {label:'Copy PGN', run: () => void navigator.clipboard?.writeText(localPgn(game, localOutcome)), disabled:Boolean(onlineGameId) || !history.length};
+  const copyPosition = {label:'Copy FEN', run:copyFen};
+  $: showCoordinates = {label:'Show Coordinates', checked:coordinates, run: () => coordinates = !coordinates};
+  function setControl(control: typeof nextControl) { nextControl = control; }
+  $: timeControl = {
+    label:'Time Control (next game)', disabled:blocked,
+    choices: controls.map(control => ({label:control, checked:nextControl === control, run: () => setControl(control)}))
+  };
+  function share(key: 'pgn' | 'fen') {
+    if (!allowed || (key === 'pgn' && onlineGameId)) return;
+    const url = new URL('/share', window.location.origin);
+    url.hash = new URLSearchParams({[key]: key === 'pgn' ? localPgn(game, localOutcome) : position.fen()}).toString();
+    shareUrl = url.href;
+    shareDialog.showModal();
+  }
+
+  $: resignCommand = {label:'Resign…', run: () => confirmResign.showModal(),
+    disabled: Boolean(!history.length || onlineGameId || reviewing || localOutcome || (fen && game.isGameOver()))};
+  $: menus = {
+    File: [local, online, null,
+      {label:'Share Game…', run: () => share('pgn'), disabled:copyPgn.disabled},
+      {label:'Share Position…', run: () => share('fen'), disabled:!allowed}, null, ...(signedIn ? [] : [{label:'Join / Sign in…', run:openSignIn, disabled:authLoading}, null]), {label:'Settings…', run: () => settings.showModal()}],
+    Edit: [undo, null, copyPgn, copyPosition],
+    Game: [local, timeControl, null, undo, resignCommand, null, online,
+      {label:'Federation Tournaments…', run: () => window.location.assign('/tournaments')}],
+    View: [flip, showCoordinates, null, ...(['auto','white','black'] as const).map(value => ({
+      label: value === 'auto' ? 'Automatic Perspective' : value === 'white' ? 'White at Bottom' : 'Black at Bottom',
+      checked: perspective === value, run: () => setPerspective(value)
+    })), null, ...transport],
+    Analysis: [analysis, null, ...annotationTools],
+    'New Game': [local, timeControl, null, online]
+  };
+
+  function navigate(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        (event.target as Element)?.closest?.('input,textarea,select,dialog,[contenteditable],.commands,.cl-modalContent')) return;
+    const action = transport[['Home','ArrowLeft','ArrowRight','End'].indexOf(event.key)];
+    if (action && !action.disabled && (event.target === document.body || (event.target as Element)?.closest?.('.play-layout'))) {
+      event.preventDefault();
+      action.run();
+    }
+  }
+
   $: board = fen ? (() => {
-    const blackPerspective = onlineSnapshot && onlineSnapshot.blackPlayerId === profile?.id;
+
     const ranks = position.board();
     const displayRanks = blackPerspective ? [...ranks].reverse() : ranks;
     return displayRanks.flatMap((rank, row) => {
@@ -587,6 +826,7 @@
           : `${files[col]}${8 - row}`;
         return {
           square,
+          symbol: piece ? glyphs['b' + piece.type] : '',
           piece: piece ? glyphs[`${piece.color}${piece.type}`] : '',
           color: piece?.color,
           dark: (row + col) % 2 === 1,
@@ -598,16 +838,28 @@
   })() : [];
 
   $: status = fen ? (
-    reviewing ? 'Reviewing move ' + (index + 1) : game.isCheckmate()
+    reviewing ? index < 0 ? 'Starting position' : 'Reviewing move ' + (index + 1) : completed
+      ? 'Game over' + (onlineSnapshot?.result ? ' · ' + onlineSnapshot.result : '')
+      : localOutcome ? localOutcome.message
+      : game.isCheckmate()
       ? 'Checkmate'
       : game.isDraw()
         ? 'Draw'
         : game.isCheck()
           ? 'Check'
-          : game.turn() === 'w' ? 'White to move' : 'Black to move'
+          : game.turn() === 'w' ? 'White to move.' : 'Black to move.'
   ) : 'White to move';
 
   function chooseSquare(square: string) {
+    if (allowed && mode) {
+      if (mode === 'square') storeMarks(toggleSquare(marks, square));
+      else if (!arrowStart) arrowStart = square;
+      else {
+        storeMarks(drawArrow(marks, arrowStart, square));
+        arrowStart = '';
+      }
+      return;
+    }
     if (reviewing) return;
     if (onlineGameId) {
       if (!onlineSnapshot || onlineSnapshot.status !== 'active' || !profile || !signedIn || moveSubmission) return;
@@ -642,12 +894,18 @@
       selected = null;
       return;
     }
-    if (game.isGameOver()) return;
+    const spent = updateBlitz();
+    if (game.isGameOver() || localOutcome) return;
     const target = game.get(square as Square);
 
     if (selected) {
       try {
         const move = game.move({ from: selected, to: square, promotion: 'q' });
+        if (timed) {
+          if (move.color === 'w') whiteClockMs -= spent;
+          else blackClockMs -= spent;
+          clockSyncedAt = clockNow = performance.now();
+        }
         frames = [...frames, { before: move.before, after: move.after, uci: move.lan }];
         history = [...history, move.san];
         lastMove = { from: move.from, to: move.to };
@@ -676,11 +934,13 @@
     liveConnected = false;
     premove = null;
     moveSubmission = null;
+    clearSession();
     onlineGameId = null;
     onlineSnapshot = null;
     onlineVersion = 0;
-    whiteClockMs = 600_000;
-    blackClockMs = 600_000;
+    localOutcome = null;
+    localControl = nextControl;
+    whiteClockMs = blackClockMs = localControl === 'Untimed' ? 600_000 : 300_000;
     clockSyncedAt = Date.now();
     clockNow = clockSyncedAt;
     timeoutClaimPending = false;
@@ -697,6 +957,7 @@
   }
 
   function undoMove() {
+    setMode(null);
     const move = game.undo();
     if (!move) return;
     frames = frames.slice(0, -1);
@@ -719,18 +980,34 @@
   <title>Epsilon Chess — Play</title>
 </svelte:head>
 
-<div class="app-shell">
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="Epsilon Chess home">
-      <span class="brand-mark">ε</span>
-      <span>EPSILON <strong>CHESS</strong></span>
-    </a>
-    <nav aria-label="Main navigation">
-      <a class="active" href="/">Play</a>
-      <a href="/tournaments">Tournaments</a>
-      <a href="https://epsilonchess.org">About</a>
-    </nav>
-    <div class="account-area">
+<svelte:window onkeydown={navigate}/>
+<div class="app-shell play" style:--top-height={topHeight + 'px'}>
+  <dialog bind:this={confirmResign} aria-label="Resign this game?">
+    <h2>Resign this game?</h2>
+    <p>Resigning ends the game and cannot be undone.</p>
+    <button class="account-button" onclick={() => confirmResign.close()}>Cancel</button>
+    <button class="account-button destructive" onclick={resign}>Resign</button>
+  </dialog>
+  <dialog bind:this={shareDialog} aria-label="Share link">
+    <label>Share link<input readonly value={shareUrl} onfocus={event => event.currentTarget.select()}/></label>
+    <p>Anyone with this link can see the shared chess data. Private notes are excluded.</p>
+    <button class="account-button" onclick={() => shareDialog.close()}>Done</button>
+  </dialog>
+  <dialog bind:this={noteEditor} aria-label="Edit Position Note">
+    <label>Position note<textarea bind:value={noteDraft} rows="5" maxlength="4000"></textarea></label>
+    <button class="account-button" onclick={() => noteEditor.close()}>Cancel</button>
+    <button class="account-button" onclick={() => { storeMarks({...marks,note:noteDraft}); noteEditor.close(); }}>Save</button>
+  </dialog>
+  <dialog bind:this={settings} aria-label="Settings">
+    <h2>Settings</h2>
+    <label><input type="checkbox" bind:checked={coordinates}/> Board coordinates</label>
+    <label>Sidebar width · {sidebar ? sidebar + " px" : "Automatic"} <input type="range" min="280" max="400" value={sidebar ?? 310} oninput={e => sidebar = e.currentTarget.valueAsNumber}/></label>
+    <button class="account-button" onclick={() => sidebar = undefined}>Automatic Width</button>
+    <button class="account-button" onclick={() => settings.close()}>Done</button>
+  </dialog>
+  <header class="topbar" bind:offsetHeight={topHeight}>
+    <Commands {menus} toolbar={[undo, flip, analysis]}/>
+    {#if authLoading || signedIn}<div class="account-area">
       {#if authLoading}
         <span class="account-loading">Loading account…</span>
       {:else if signedIn}
@@ -738,10 +1015,8 @@
         <button class="account-button" onclick={() => editingProfile = !editingProfile}>Edit profile</button>
         <button class="account-button quiet" onclick={openAccount}>Account</button>
         <button class="account-button quiet" onclick={signOut}>Sign out</button>
-      {:else}
-        <button class="account-button" onclick={openSignIn}>Join / Sign in</button>
       {/if}
-    </div>
+    </div>{/if}
   </header>
 
   <main>
@@ -765,144 +1040,108 @@
         <button class="account-button" onclick={saveProfile}>Save profile</button>
       </section>
     {/if}
-    {#if accountError}
-      <p class="account-message" role="status">{accountError}</p>
-    {:else if signedIn && apiConnected}
-      <p class="account-message connected" role="status"><ShieldCheck size={14} /> Signed in to the Epsilon Chess federation as {profile?.username ?? accountName}.</p>
-    {:else if signedIn}
-      <p class="account-message" role="status">Signed in with Clerk. Connecting to Epsilon Chess Online…</p>
-    {/if}
-
-    <div class="play-layout">
+    <div class="play-layout" style:--sidebar={sidebar ? sidebar + "px" : undefined}>
       <section class="board-column" aria-label="Chess board">
-        <div class="player-strip opponent">
-          <div class="avatar black">♟</div>
-          <div class="player-info"><strong>Black</strong><span>{onlineSnapshot ? onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'Opponent'}</span></div>
-          <span class="clock">{formatClock(blackClockMs - (runningColor === "b" ? elapsedMs : 0))}</span>
+        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (completed ? '' : liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
+        <div class="players"><span><UserRound size={12}/> White</span>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'vs'}<span><UserRound size={12}/> Black</span></div>
+        <div class="notation">
+          {#if opening}Opening: <strong>{opening.name}</strong> · {opening.eco}
+          {:else if !onlineGameId}Local Two-Player Game · {localControl}
+          {:else}Online Game{/if}
         </div>
-
+        <div class="board-tools">
+          {#each annotationTools as tool, i}
+            <button title={tool.label} aria-label={tool.label} aria-pressed={tool.checked}
+              disabled={tool.disabled} onclick={tool.run}>
+              <svelte:component this={[Grid, Notes, Eraser, Arrow][i]} size={12}/>
+            </button>
+          {/each}
+        </div>
         <div class="board-frame">
           <div class="board">
             {#each board as cell (cell.square)}
               <button
                 class:light={!cell.dark}
                 class:dark={cell.dark}
-                class:selected={cell.active}
+                class:selected={cell.active || arrowStart === cell.square}
+                class:marked={marks.squares.includes(cell.square)}
                 class:recent={cell.recent}
                 class="square"
                 aria-label={`${cell.square} ${cell.piece || 'empty'}${badge && highlight?.to === cell.square ? ', ' + badge.label : ''}`}
-                title={highlight?.to === cell.square ? badge?.explanation : undefined}
+                title={highlight?.to === cell.square ? badge?.explanation ?? book?.name : undefined}
                 onclick={() => chooseSquare(cell.square)}
               >
                 {#if cell.piece}
-                  <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.piece}</span>
+                  <span class:light-piece={cell.color === 'w'} class:dark-piece={cell.color === 'b'} class="piece">{cell.symbol}</span>
                 {/if}
                 {#if badge && highlight?.to === cell.square && cell.piece}
                   {#key current}
                     <span class="quality" aria-hidden="true">{symbols[badge.label]}</span>
                   {/key}
+                {:else if book && highlight?.to === cell.square && cell.piece}
+                  <span class="book" aria-hidden="true">▤</span>
                 {/if}
-                {#if cell.square[0] === 'a'}
+                {#if coordinates && cell.square[0] === (blackPerspective ? 'h' : 'a')}
                   <span class="rank-label">{cell.square[1]}</span>
                 {/if}
-                {#if cell.square[1] === '1'}
+                {#if coordinates && cell.square[1] === (blackPerspective ? '8' : '1')}
                   <span class="file-label">{cell.square[0]}</span>
                 {/if}
               </button>
             {/each}
-          </div>
-        </div>
-
-        <div class="player-strip">
-          <div class="avatar white">♙</div>
-          <div class="player-info"><strong>White</strong><span>{onlineSnapshot ? onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent' : 'You · Local board'}</span></div>
-          <span class="clock">{formatClock(whiteClockMs - (runningColor === "w" ? elapsedMs : 0))}</span>
-        </div>
-        <div class="board-actions">
-          <button class="secondary" onclick={undoMove} disabled={reviewing || history.length === 0 || Boolean(onlineGameId)}><Undo2 size={16} /> Take back</button>
-          <button class="secondary" onclick={() => resetGame()} disabled={Boolean(onlineGameId)}><RotateCcw size={16} /> New game</button>
-          <button class="text-action" onclick={copyFen}>Copy FEN</button>
-        </div>
-        {#if allowed}
-          <label class="analysis-toggle"><input type="checkbox" bind:checked={enabled} />
-            Live move quality · Stockfish comparison
-          </label>
-          {#if reviewing}
-            <button class="text-action" onclick={() => showMove(frames.length - 1)}>Return to latest move</button>
-          {/if}
-          <div class="quality-note" aria-live="polite">
-            {#if enabled && current}
-              {badge?.explanation ?? (pending ? 'Analyzing…' : 'No reliable comparison available.')}
+            {#if marks.arrows.length}
+              <svg class="annotations" aria-hidden="true" viewBox="0 0 8 8">
+                <defs>
+                  <marker id="arrow-tip" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto">
+                    <path d="M0 0 L4 2 L0 4 Z" fill="currentColor"/>
+                  </marker>
+                </defs>
+                {#each marks.arrows as arrow}
+                  <line {...arrowLine(arrow,blackPerspective)} marker-end="url(#arrow-tip)" stroke="currentColor" stroke-width=".12"/>
+                {/each}
+              </svg>
             {/if}
           </div>
-        {/if}
-        {#if premove}
-          <div class="board-actions" aria-live="polite">
-            <span>Premove: {premove.from} → {premove.to}</span>
-            <button class="text-action" onclick={() => { premove = null; selected = null; }}>Cancel premove</button>
-          </div>
-        {/if}
+        </div>
       </section>
 
       <aside class="side-panel">
-        <div class="panel-heading">
-          <div><p class="eyebrow">CURRENT GAME</p><h2>{onlineSnapshot?.mode === 'rated' ? 'Rated' : onlineSnapshot?.mode === 'casual' ? 'Casual' : 'Local game'}</h2></div>
-          <span class="status-dot"></span>
+        <div class="player-strip opponent" class:turn={!localOutcome && !completed && !game.isGameOver() && fen.split(" ")[1] === "b"}>
+          <div class="avatar black"></div>
+          <div class="player-info"><strong>Black</strong>{#if onlineSnapshot}<span>{onlineSnapshot.blackPlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
+          <span class="clock">{onlineGameId || timed ? formatClock(remainingBlack) : '—'}</span>
         </div>
-        <div class="game-status">{onlineSnapshot?.status === 'waiting' ? 'Private game · Waiting for opponent' : onlineGameId ? 'Online · ' + status + (liveConnected ? ' · Live' : ' · Reconnecting') : status}</div>
-        <div class="matchmaking">
-          <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
-          <label for="queue-pool">Time control</label>
-          <select id="queue-pool" bind:value={queuePool} disabled={Boolean(onlineGameId)}>
-            <option value="bullet">Bullet · 1+0</option>
-            <option value="blitz">Blitz · 5+0</option>
-            <option value="rapid">Rapid · 10+0</option>
-            <option value="classical">Classical · 30+0</option>
-          </select>
-          <label for="queue-mode">Game type</label>
-          <select id="queue-mode" bind:value={queueMode} disabled={Boolean(onlineGameId)}>
-            <option value="casual">Casual</option>
-            <option value="rated">Rated</option>
-          </select>
-          <p class="mode-note">
-            {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
-              Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
-            {:else}
-              Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
-            {/if}
-          </p>
-          <div class="queue-actions">
-            <button class="account-button" onclick={findOpponent} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Find opponent</button>
-            <button class="account-button quiet" onclick={createInvitation} disabled={queueBusy || inviteBusy || Boolean(onlineGameId)}>Invite a friend</button>
-            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
-          </div>
-          {#if inviteLink}
-            <div class="invite-share">
-              <label for="invite-link">Private invitation link</label>
-              <input id="invite-link" readonly value={inviteLink} onfocus={(event) => event.currentTarget.select()} />
-              <button class="account-button quiet" onclick={copyInvitationLink}>Copy link</button>
-              <button class="account-button quiet" onclick={revokeInvitation} disabled={inviteBusy}>Revoke invitation</button>
-            </div>
-          {/if}
-          {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
-          {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
+
+        <div class="player-strip" class:turn={!localOutcome && !completed && !game.isGameOver() && fen.split(" ")[1] === "w"}>
+          <div class="avatar white"></div>
+          <div class="player-info"><strong>White</strong>{#if onlineSnapshot}<span>{onlineSnapshot.whitePlayerId === profile?.id ? 'You · Epsilon player' : 'Opponent'}</span>{/if}</div>
+          <span class="clock">{onlineGameId || timed ? formatClock(remainingWhite) : '—'}</span>
         </div>
+        <div class="control-caption">{onlineGameId ? 'Online' : localControl}</div>
+        <div class="details">
         <div class="move-section">
-          <div class="section-title"><span>MOVE HISTORY</span><span>{history.length} plies</span></div>
+          <div class="section-title"><span>Move History</span><span>{history.length} ply</span></div>
+        <div class="transport">
+          {#each transport as action, i}
+            <button disabled={action.disabled} onclick={action.run} aria-label={action.label} title={action.label + ' (' + action.shortcut + ')'}>
+              <svelte:component this={[First, Previous, Next, Latest][i]} size={12}/>
+            </button>
+          {/each}
+        </div>
           {#if history.length === 0}
             <p class="empty-state">Your moves will appear here.</p>
           {:else}
             <ol class="move-list">
               {#each Array.from({ length: Math.ceil(history.length / 2) }) as _, i}
                 <li>
-                  <span>{i + 1}.</span>
+                  <span>{String(i + 1).padStart(2, '0')}</span>
                   {#each [i * 2, i * 2 + 1] as ply}
                     {@const rating = allowed && enabled ? frames[ply]?.badge : undefined}
                     {#if history[ply] && allowed}
                       <button class="review-move" aria-current={index === ply ? 'step' : undefined}
-                        title={rating?.explanation} aria-label={history[ply] + (rating ? ', ' + rating.explanation : '')}
+                        title={rating?.explanation} aria-label={history[ply] + (rating ? ', ' + rating.explanation : bookMoves[ply] ? ', book move' : '')}
                         onclick={() => showMove(ply)}>
-                        {history[ply]} {rating ? symbols[rating.label] : ''}
+                        {history[ply]} {#if rating}{symbols[rating.label]}{:else if bookMoves[ply]}<small aria-hidden="true">▤</small>{/if}
                       </button>
                     {:else}
                       <strong>{history[ply] ?? ''}</strong>
@@ -916,6 +1155,70 @@
             </ol>
           {/if}
         </div>
+        {#if allowed}
+          {#if reviewing}
+            <button class="text-action" onclick={() => showMove(frames.length - 1)}>Resume Live Game</button>
+          {/if}
+          <div class="quality-note" aria-live="polite">
+            {#if enabled && current}
+              {badge?.explanation ?? (pending ? 'Analyzing…' : 'No reliable comparison available.')}
+            {/if}
+          </div>
+        {/if}
+        {#if premove}
+          <div class="board-actions" aria-live="polite">
+            <span>Premove: {premove.from} → {premove.to}</span>
+            <button class="text-action" onclick={() => { premove = null; selected = null; }}>Cancel premove</button>
+          </div>
+        {/if}
+        <details bind:this={matchmaking} open={Boolean(queueMessage || inviteLink || onlineGameId || (accountError && PUBLIC_CLERK_PUBLISHABLE_KEY))} class:active-online={Boolean(onlineGameId || queueMessage || inviteLink)}>
+          <summary>Online Play</summary>
+        <div class="matchmaking">
+          {#if !signedIn}<button class="account-button" onclick={openSignIn}>Join / Sign in</button>{/if}
+          <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
+          <label for="queue-pool">Time control</label>
+          <select id="queue-pool" bind:value={queuePool} disabled={blocked}>
+            <option value="bullet">Bullet · 1+0</option>
+            <option value="blitz">Blitz · 5+0</option>
+            <option value="rapid">Rapid · 10+0</option>
+            <option value="classical">Classical · 30+0</option>
+          </select>
+          <label for="queue-mode">Game type</label>
+          <select id="queue-mode" bind:value={queueMode} disabled={blocked}>
+            <option value="casual">Casual</option>
+            <option value="rated">Rated</option>
+          </select>
+          <p class="mode-note">
+            {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
+              Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+            {:else}
+              Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+            {/if}
+          </p>
+          <div class="queue-actions">
+            <button class="account-button" onclick={findOpponent} disabled={blocked}>Find opponent</button>
+            <button class="account-button quiet" onclick={createInvitation} disabled={blocked}>Invite a friend</button>
+            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
+          </div>
+          {#if inviteLink}
+            <div class="invite-share">
+              <label for="invite-link">Private invitation link</label>
+              <input id="invite-link" readonly value={inviteLink} onfocus={(event) => event.currentTarget.select()} />
+              <button class="account-button quiet" onclick={copyInvitationLink}>Copy link</button>
+              <button class="account-button quiet" onclick={revokeInvitation} disabled={inviteBusy}>Revoke invitation</button>
+            </div>
+          {/if}
+          {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
+          {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
+        </div>
+    {#if accountError}
+      <p class="account-message" role="status">{accountError}</p>
+    {:else if signedIn && apiConnected}
+      <p class="account-message connected" role="status"><ShieldCheck size={14} /> Signed in to the Epsilon Chess federation as {profile?.username ?? accountName}.</p>
+    {:else if signedIn}
+      <p class="account-message" role="status">Signed in with Clerk. Connecting to Epsilon Chess Online…</p>
+    {/if}
+
         <div class="panel-footer">
           <div class="engine-label"><span class="engine-dot"></span> EPSILON FEDERATION</div>
           <p>Clerk secures your account. Epsilon Chess owns your player profile, games, ratings, matchmaking, and tournaments. Online games are validated by Epsilon Engine on the server.</p>
@@ -964,9 +1267,11 @@
             </div>
           {/if}
         </div>
+        </details>
+        </div>
       </aside>
     </div>
 
-    <footer><span>© 2026 EPSILON CHESS</span><span>BUILT FOR THE LOVE OF THE GAME</span></footer>
+    <footer><a href="/tournaments">Tournaments</a><a href="https://epsilonchess.org">About Epsilon Chess</a></footer>
   </main>
 </div>
