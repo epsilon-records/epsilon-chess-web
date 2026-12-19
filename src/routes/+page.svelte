@@ -32,7 +32,7 @@
     }
   })();
   import { validInvitation, invitationError } from '../lib/invitation';
-  import { EpsilonChessApi, type InvitationTerms, type PlayerProfile, type GameSnapshot, type PlayerRating, type RatingHistoryEvent } from '../lib/api/client';
+  import { EpsilonChessApi, onlineClocks, type InvitationTerms, type PlayerProfile, type GameSnapshot, type PlayerRating, type RatingHistoryEvent } from '../lib/api/client';
   import { ui } from '@clerk/ui';
 
   let game = new Chess();
@@ -385,6 +385,8 @@
         applyOnlineSnapshot(snapshot);
         void connectLive(snapshot.gameId);
         queueMessage = 'Matched. Game in progress.';
+      } else if (queue.pool === 'classical' && queue.initialClockMs == null) {
+        queueMessage = 'Classical is now 90+30. Select Classical and choose Find opponent to start a new search.';
       } else if (queue.queued) {
         queueMessage = 'Searching for an opponent…';
       } else if (queueMessage.startsWith('Searching')) {
@@ -597,11 +599,9 @@
     const version = ++sessionVersion;
     inviteBusy = true;
     try {
-      const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
       const invitation = await api.createInvitation({
         mode: queueMode,
-        initialClockMs,
-        incrementMs: 0,
+        ...onlineClocks[queuePool],
         expiresInHours: 24
       });
       if (!currentSession(version)) return;
@@ -1248,7 +1248,7 @@
               <option value="bullet">Bullet · 1+0</option>
               <option value="blitz">Blitz · 5+0</option>
               <option value="rapid">Rapid · 10+0</option>
-              <option value="classical">Classical · 30+0</option>
+              <option value="classical">Classical · 90+30</option>
             </select>
             <label for="queue-mode">Game type</label>
             <select id="queue-mode" bind:value={queueMode} disabled={blocked}>

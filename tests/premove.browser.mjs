@@ -74,6 +74,13 @@ try {
             window.posts.push(JSON.parse(init.body));
             return reply({});
           case '/v1/matchmaking/queue':
+            if (params.has('legacy')) {
+              if (init?.method === 'POST') {
+                window.join = JSON.parse(init.body);
+                return reply({...window.join,queued:true});
+              }
+              return reply({pool:'classical',queued:false,initialClockMs:null,incrementMs:null});
+            }
             window.queueReads++;
             if (window.delayQueue) return new Promise(resolve => {
               window.delayQueue = false;
@@ -85,6 +92,8 @@ try {
               window.raceReplies.push(snapshot => resolve(Response.json(snapshot)));
             });
           case '/v1/invitations':
+            window.created = JSON.parse(init.body);
+            // fall through
           case '/v1/invitations/accept':
           case '/v1/games/invited': {
             const gameRead = path === '/v1/games/invited';
@@ -322,9 +331,9 @@ try {
   }
 
   const terms = {gameId:'invited', whitePlayerId:'b', blackPlayerId:'w', mode:'rated',
-    ratingPool:'rapid', initialFen:new Chess().fen(), initialClockMs:600000, incrementMs:2000};
+    ratingPool:'classical', initialFen:new Chess().fen(), initialClockMs:10800000, incrementMs:60000};
   const invited = {gameId:'invited',version:1,status:'active',currentFen:terms.initialFen,
-    moves:[],whitePlayerId:'b',blackPlayerId:'w',whiteClockMs:600000,blackClockMs:600000,
+    moves:[],whitePlayerId:'b',blackPlayerId:'w',whiteClockMs:terms.initialClockMs,blackClockMs:terms.initialClockMs,
     initialFen:terms.initialFen,mode:terms.mode,incrementMs:terms.incrementMs};
 
   async function invitationConsent() {
@@ -346,6 +355,12 @@ try {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     assert.equal(await accept.count(),0);
     assert.deepEqual(await calls(),[preview]);
+    const rapid = {...terms,ratingPool:'rapid',initialClockMs:1800000,incrementMs:0};
+    await page.goto(link({terms:JSON.stringify(rapid)}));
+    await page.getByText(/Accepting starts/).waitFor();
+    assert.match(await page.locator('.invitation').innerText(),/rapid/);
+    await cancel.click();
+    assert.deepEqual(await calls(),[preview]);
     await page.goto(link({guest:'1'}));
     await page.waitForFunction(() => !!window.mockSignIn);
     assert.deepEqual(await calls(),[]);
@@ -366,6 +381,8 @@ try {
 
     for (const options of [{terms:JSON.stringify({...terms,blackPlayerId:'other'})},
       {terms:JSON.stringify({...terms,initialFen:terms.initialFen.replace(' w ',' b ')})},
+      {terms:JSON.stringify({...terms,initialClockMs:10800001})},
+      {terms:JSON.stringify({...terms,incrementMs:60001})},
       {terms:'{}'}, {previewError:'404:missing'}, {previewError:'410:invitation_expired'},
       {previewError:'409:invitation_already_accepted'}, {acceptError:'403:consent_required'},
       {acceptError:'409:invitation_already_accepted'}, {acceptError:'410:invitation_expired'}]) {
@@ -390,8 +407,8 @@ try {
     await page.goto(link({pause:'invitation'}));
     await page.getByText(/Accepting starts/).waitFor();
     const text = await page.locator('.invitation').innerText();
-    for (const value of ['Rated','rapid','White (host) · b','Black (you) · w','600 seconds',
-      '2 seconds',terms.initialFen,terms.gameId]) assert.ok(text.includes(value),value);
+    for (const value of ['Rated','classical','White (host) · b','Black (you) · w','10800 seconds',
+      '60 seconds',terms.initialFen,terms.gameId]) assert.ok(text.includes(value),value);
     assert.deepEqual(await calls(),[preview]);
     await cancel.focus();
     await page.keyboard.press('Tab');
@@ -421,7 +438,11 @@ try {
     if (action === 'create') {
       await button('Game').click();
       await page.getByRole('menuitem',{name:'Online Game…'}).click();
+      await page.selectOption('#queue-pool','classical');
       await button('Invite a friend').click();
+      await page.waitForFunction(() => !!window.created);
+      assert.deepEqual(await page.evaluate(() => window.created),
+        {mode:'casual',initialClockMs:5400000,incrementMs:30000,expiresInHours:24});
     } else if (pause !== 'preview') await button('Accept and play').click();
     await page.waitForFunction(() => !!window.finishInvitation);
     await button('Sign out').click();
@@ -439,6 +460,22 @@ try {
     console.log('passed sign-out during',action,pause);
   }
 
+  async function classicalSearch() {
+    const page = pages.w;
+    await page.goto(origin + '/?legacy');
+    await page.getByRole('button',{name:'Sign out'}).waitFor();
+    await page.evaluate(() => window.poll());
+    await page.getByText(/Classical is now 90/).waitFor();
+    assert.equal(await page.evaluate(() => window.join),undefined);
+    await page.selectOption('#queue-pool',{label:'Classical · 90+30'});
+    await page.getByRole('button',{name:'Find opponent'}).click();
+    await page.getByText(/Searching for an opponent/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.join),
+      {pool:'classical',mode:'casual',initialClockMs:5400000,incrementMs:30000});
+    console.log('passed explicit classical search');
+  }
+
+  await classicalSearch();
   await invitationConsent();
   await signOutDuringInvitation('accept','preview');
   await scenario(undefined, 'e2e4', 'e7e5', 'e7e5');

@@ -12,6 +12,7 @@
   })();
   import {
     EpsilonChessApi,
+    onlineClocks,
     type PlayerProfile,
     type Tournament,
     type TournamentEntry,
@@ -112,8 +113,7 @@
     try {
       const created = await api.createTournament({
         slug, name, description, format, pool, mode,
-        initialClockMs: pool === 'bullet' ? 60_000 : pool === 'blitz' ? 300_000 : pool === 'rapid' ? 600_000 : 1_800_000,
-        incrementMs: 0,
+        ...onlineClocks[pool],
         maxPlayers,
         roundsTotal
       });
@@ -285,7 +285,7 @@
             <option value="bullet">Bullet · 1+0</option>
             <option value="blitz">Blitz · 5+0</option>
             <option value="rapid">Rapid · 10+0</option>
-            <option value="classical">Classical · 30+0</option>
+            <option value="classical">Classical · 90+30</option>
           </select>
           <label for="event-mode">Rating mode</label>
           <select id="event-mode" bind:value={mode}>

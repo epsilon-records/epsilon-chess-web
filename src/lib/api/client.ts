@@ -36,7 +36,16 @@ export interface PublicPlayerProfile {
   createdAt: string;
 }
 
+export const onlineClocks = {
+  bullet: { initialClockMs: 60_000, incrementMs: 0 },
+  blitz: { initialClockMs: 300_000, incrementMs: 0 },
+  rapid: { initialClockMs: 600_000, incrementMs: 0 },
+  classical: { initialClockMs: 5_400_000, incrementMs: 30_000 }
+};
+
 export interface QueueStatus {
+  initialClockMs: number | null;
+  incrementMs: number | null;
   queued: boolean;
   pool: string | null;
   mode: string | null;
@@ -275,7 +284,7 @@ export class EpsilonChessApi {
   joinQueue(pool: 'bullet' | 'blitz' | 'rapid' | 'classical', mode: 'casual' | 'rated'): Promise<QueueStatus> {
     return this.request('/v1/matchmaking/queue', {
       method: 'POST',
-      body: JSON.stringify({ pool, mode })
+      body: JSON.stringify({ pool, mode, ...onlineClocks[pool] })
     });
   }
 

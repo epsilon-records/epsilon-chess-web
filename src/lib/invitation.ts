@@ -9,8 +9,8 @@ export function validInvitation(terms: InvitationTerms, playerId: string): boole
     terms.whitePlayerId !== playerId && terms.blackPlayerId === playerId &&
     (terms.mode === 'casual' || (terms.mode === 'rated' && terms.initialFen === DEFAULT_POSITION)) &&
     typeof terms.initialFen === 'string' && validateFen(terms.initialFen).ok &&
-    Number.isSafeInteger(terms.initialClockMs) && terms.initialClockMs > 0 &&
-    Number.isSafeInteger(terms.incrementMs) && terms.incrementMs >= 0;
+    Number.isSafeInteger(terms.initialClockMs) && terms.initialClockMs > 0 && terms.initialClockMs <= 10_800_000 &&
+    Number.isSafeInteger(terms.incrementMs) && terms.incrementMs >= 0 && terms.incrementMs <= 60_000;
 }
 
 export function invitationError(error: unknown): string {
