@@ -112,3 +112,6 @@
 .play .commands { min-width:min(100%,560px) }
 .play dialog :is(textarea,input[readonly]) { display:block; margin-top:8px; width:100%; min-width:min(300px,70vw); font:inherit }
 .play .account-button.destructive { background:#bc3026; color:white }
+
+.play .invitation { min-width:0; overflow-wrap:anywhere; font-size:13px; line-height:1.5 }
+.play .invitation p { margin:8px 0 }

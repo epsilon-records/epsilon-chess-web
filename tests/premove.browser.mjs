@@ -38,6 +38,9 @@ try {
     });
     await page.addInitScript(color => {
       window.posts = [];
+      window.invitations = [];
+      const params = new URLSearchParams(location.search);
+      const terms = JSON.parse(params.get('terms'));
       window.queueReads = 0;
       window.gameReads = [];
       window.matchedId = 'test';
@@ -47,6 +50,21 @@ try {
         const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
         if (!path.startsWith('/v1/')) return fetch(input, init);
         const reply = data => Promise.resolve(Response.json(data));
+        if (path.startsWith('/v1/invitations/')) {
+          window.invitations.push({path, method:init.method, auth:init.headers.Authorization, body:JSON.parse(init.body)});
+          const preview = path.endsWith('/preview');
+          const failure = params.get(preview ? 'previewError' : 'acceptError');
+          if (failure) {
+            const [status, error] = failure.split(':');
+            return Promise.resolve(Response.json({error}, {status:Number(status)}));
+          }
+          if (preview) {
+            if (params.get('pause') === 'preview') return new Promise(resolve => {
+              window.finishInvitation = () => resolve(Response.json(terms));
+            });
+            return reply(terms);
+          }
+        }
         switch (path) {
           case '/v1/me': return reply({ id: color, username: 'player_with_a_very_long_username', displayName: color });
           case '/v1/me/ratings':
@@ -303,12 +321,100 @@ try {
     console.log('passed', color, opponentMove, queued, action ?? expected ?? 'illegal');
   }
 
+  const terms = {gameId:'invited', whitePlayerId:'b', blackPlayerId:'w', mode:'rated',
+    ratingPool:'rapid', initialFen:new Chess().fen(), initialClockMs:600000, incrementMs:2000};
+  const invited = {gameId:'invited',version:1,status:'active',currentFen:terms.initialFen,
+    moves:[],whitePlayerId:'b',blackPlayerId:'w',whiteClockMs:600000,blackClockMs:600000,
+    initialFen:terms.initialFen,mode:terms.mode,incrementMs:terms.incrementMs};
+
+  async function invitationConsent() {
+    const page = pages.w;
+    const link = (options = {}) => origin + '/?' + new URLSearchParams({
+      terms:JSON.stringify(terms), snapshot:JSON.stringify(invited), ...options
+    }) + '#invite=mock%2Btoken';
+    const accept = page.getByRole('button',{name:'Accept and play'});
+    const cancel = page.getByRole('button',{name:'Cancel invitation'});
+    const calls = () => page.evaluate(() => window.invitations);
+    const preview = {path:'/v1/invitations/preview',method:'POST',auth:'Bearer test',body:{token:'mock+token'}};
+    const confirm = {...preview,path:'/v1/invitations/accept',body:{...preview.body,terms}};
+    await page.goto(link({pause:'preview'}));
+    await page.waitForFunction(() => !!window.finishInvitation);
+    assert.ok(await accept.isDisabled());
+    assert.deepEqual(await calls(),[preview]);
+    await cancel.press('Enter');
+    await page.evaluate(() => window.finishInvitation());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.equal(await accept.count(),0);
+    assert.deepEqual(await calls(),[preview]);
+    await page.goto(link({guest:'1'}));
+    await page.waitForFunction(() => !!window.mockSignIn);
+    assert.deepEqual(await calls(),[]);
+    await page.evaluate(() => window.mockSignIn());
+    await page.getByText(/Accepting starts/).waitFor();
+    await page.evaluate(() => window.mockSignIn());
+    assert.deepEqual(await calls(),[preview]);
+    assert.equal(new URL(page.url()).hash,'');
+    await cancel.press('Enter');
+    assert.equal(await accept.count(),0);
+    assert.deepEqual(await calls(),[preview]);
+    await page.goto(link());
+    await page.getByText(/Accepting starts/).waitFor();
+    assert.deepEqual(await calls(),[preview]);
+    await page.reload();
+    await page.getByText(/Signed in to the Epsilon Chess federation/).waitFor({state:'attached'});
+    assert.deepEqual(await calls(),[]);
+
+    for (const options of [{terms:JSON.stringify({...terms,blackPlayerId:'other'})},
+      {terms:JSON.stringify({...terms,initialFen:terms.initialFen.replace(' w ',' b ')})},
+      {terms:'{}'}, {previewError:'404:missing'}, {previewError:'410:invitation_expired'},
+      {previewError:'409:invitation_already_accepted'}, {acceptError:'403:consent_required'},
+      {acceptError:'409:invitation_already_accepted'}, {acceptError:'410:invitation_expired'}]) {
+      await page.goto(link(options));
+      if (options.acceptError) await accept.click();
+      const message = await page.locator('.queue-message').innerText();
+      const code = options.acceptError ?? options.previewError ?? '';
+      if (code.startsWith('403')) assert.match(message,/changed/);
+      if (code.startsWith('410')) assert.match(message,/expired/);
+      if (code.startsWith('409')) assert.match(message,/already been accepted/);
+      assert.equal(await accept.count(),0);
+      assert.deepEqual(await calls(),options.acceptError ? [preview,confirm] : [preview]);
+      assert.deepEqual(await page.evaluate(() => window.gameReads),[]);
+      assert.equal(await page.evaluate(() => !!window.socket),false);
+    }
+    await page.goto(link({pause:'snapshot',snapshot:JSON.stringify({...invited,blackPlayerId:'other'})}));
+    await accept.click();
+    await page.waitForFunction(() => !!window.finishInvitation);
+    await page.evaluate(() => window.finishInvitation());
+    await page.getByText(/game could not be loaded/).waitFor();
+    assert.equal(await page.evaluate(() => !!window.socket),false);
+    await page.goto(link({pause:'invitation'}));
+    await page.getByText(/Accepting starts/).waitFor();
+    const text = await page.locator('.invitation').innerText();
+    for (const value of ['Rated','rapid','White (host) · b','Black (you) · w','600 seconds',
+      '2 seconds',terms.initialFen,terms.gameId]) assert.ok(text.includes(value),value);
+    assert.deepEqual(await calls(),[preview]);
+    await cancel.focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await accept.evaluate(button => button === document.activeElement));
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !!window.finishInvitation);
+    assert.ok(await accept.isDisabled() && await cancel.isDisabled());
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await calls(),[preview,confirm]);
+    await page.evaluate(() => window.finishInvitation());
+    await page.waitForFunction(() => !!window.socket);
+    assert.deepEqual(await page.evaluate(() => window.gameReads),['invited']);
+    assert.deepEqual(errors,[]);
+    console.log('passed invitation consent');
+  }
+
   async function signOutDuringInvitation(action, pause) {
     const page = pages.w;
     const snapshot = {gameId:'invited',version:1,status:action === 'create' ? 'waiting' : 'active',
       currentFen:new Chess().fen(),moves:[],whitePlayerId:'w',blackPlayerId:'b',
       whiteClockMs:600000,blackClockMs:600000};
-    const params = new URLSearchParams({pause,snapshot:JSON.stringify(snapshot)});
+    const params = new URLSearchParams({pause,terms:JSON.stringify(terms),
+      snapshot:JSON.stringify(action === 'create' ? snapshot : invited)});
     await page.goto(origin + '/?' + params + (action === 'accept' ? '#invite=mock' : ''));
     const button = name => page.getByRole('button',{name,exact:true});
     await button('Sign out').waitFor();
@@ -316,7 +422,7 @@ try {
       await button('Game').click();
       await page.getByRole('menuitem',{name:'Online Game…'}).click();
       await button('Invite a friend').click();
-    }
+    } else if (pause !== 'preview') await button('Accept and play').click();
     await page.waitForFunction(() => !!window.finishInvitation);
     await button('Sign out').click();
     await button('Sign out').waitFor({state:'hidden'});
@@ -333,6 +439,8 @@ try {
     console.log('passed sign-out during',action,pause);
   }
 
+  await invitationConsent();
+  await signOutDuringInvitation('accept','preview');
   await scenario(undefined, 'e2e4', 'e7e5', 'e7e5');
   await scenario('4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1', 'd7d5', 'e5d6', 'e5d6');
   await scenario('4k3/P6p/8/8/8/8/8/4K3 b - - 0 1', 'h7h6', 'a7a8', 'a7a8q');

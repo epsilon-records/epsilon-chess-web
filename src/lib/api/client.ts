@@ -50,6 +50,17 @@ export interface GameInvitation {
   expiresAt: string;
 }
 
+export interface InvitationTerms {
+  gameId: string;
+  whitePlayerId: string;
+  blackPlayerId: string;
+  mode: 'casual' | 'rated';
+  ratingPool: string;
+  initialFen: string;
+  initialClockMs: number;
+  incrementMs: number;
+}
+
 export interface WebSocketTicket {
   ticket: string;
   expiresAt: string;
@@ -284,10 +295,17 @@ export class EpsilonChessApi {
     });
   }
 
-  acceptInvitation(token: string): Promise<{ gameId: string }> {
-    return this.request('/v1/invitations/accept', {
+  previewInvitation(token: string): Promise<InvitationTerms> {
+    return this.request('/v1/invitations/preview', {
       method: 'POST',
       body: JSON.stringify({ token })
+    });
+  }
+
+  acceptInvitation(token: string, terms: InvitationTerms): Promise<{ gameId: string }> {
+    return this.request('/v1/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify({ token, terms })
     });
   }
 
