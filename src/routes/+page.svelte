@@ -1,6 +1,8 @@
 <script lang="ts">
   import stockfishUrl from 'stockfish.js/stockfish.js?url';
   import { analyze, duplicateReview, reviewAllowed, symbols, type Frame } from '../lib/quality';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { onMount } from 'svelte';
   import { Chess, type Square } from 'chess.js';
   import { localEnding, localPgn, type LocalEnding } from '../lib/localResult';
@@ -29,7 +31,8 @@
       return '';
     }
   })();
-  import { EpsilonChessApi, type PlayerProfile, type GameSnapshot, type PlayerRating, type RatingHistoryEvent } from '../lib/api/client';
+  import { validInvitation, invitationError } from '../lib/invitation';
+  import { EpsilonChessApi, onlineClocks, type InvitationTerms, type PlayerProfile, type GameSnapshot, type PlayerRating, type RatingHistoryEvent } from '../lib/api/client';
   import { ui } from '@clerk/ui';
 
   let game = new Chess();
@@ -56,7 +59,8 @@
   let queueBusy = false;
   let inviteBusy = false;
   let inviteLink = '';
-  let inviteProcessed = false;
+  type Invitation = { token: string; terms?: InvitationTerms; accepting: boolean };
+  let invitation: Invitation | null = null;
   let onlineGameId: string | null = null;
   // The queue may keep returning matched_game_id after the match has ended.
   const dismissedMatches = new Set<string>();
@@ -156,6 +160,7 @@
       openings = entries;
     }).catch(() => { /* Keep play available when the optional opening index is offline. */ });
     let disposed = false;
+    let userId: string | undefined;
     let unsubscribe: (() => void) | undefined;
     const pollTimer = window.setInterval(refreshOnlineState, 2000);
     const clockTimer = window.setInterval(() => {
@@ -187,13 +192,19 @@
           return token;
         });
 
+        userId = instance.user?.id;
         unsubscribe = instance.addListener(({ user }) => {
+          if (userId !== user?.id) {
+            userId = user?.id;
+            sessionVersion++;
+            invitation = null;
+            profile = null;
+          }
           signedIn = Boolean(user);
           accountName = user?.fullName || user?.username || 'Epsilon player';
           if (user) {
             void loadFederationProfile();
           } else {
-            sessionVersion++;
             inviteLink = '';
             profile = null;
             premove = null;
@@ -214,8 +225,9 @@
     async function loadFederationProfile() {
       if (!api) return;
       try {
+        const accountId = userId;
         const account = await Promise.all([api.getCurrentPlayer(), api.getMyRatings(), api.getMyRatingHistory()]);
-        if (disposed || !signedIn) return;
+        if (disposed || !signedIn || accountId !== userId) return;
         [profile, ratings, ratingHistory] = account;
         if (ratings.length && !ratings.some((rating) => rating.pool === selectedRatingPool)) selectedRatingPool = ratings[0].pool;
         profileUsername = profile.username;
@@ -226,28 +238,10 @@
         apiConnected = true;
         accountError = '';
         const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
-        if (inviteToken && !inviteProcessed) {
-          inviteProcessed = true;
-          const version = sessionVersion;
-          try {
-            const accepted = await api.acceptInvitation(inviteToken);
-            if (!currentSession(version)) return;
-            const snapshot = await api.getGame(accepted.gameId);
-            if (!currentSession(version) || snapshot.gameId !== accepted.gameId) return;
-            applyOnlineSnapshot(snapshot);
-            void connectLive(accepted.gameId);
-            queueMessage = 'Invitation accepted. Game started.';
-          } catch (error) {
-            if (!currentSession(version)) return;
-            queueMessage = error instanceof Error ? error.message : 'Unable to accept this invitation.';
-          } finally {
-            const url = new URL(window.location.href);
-            if (new URLSearchParams(url.hash.slice(1)).get('invite') === inviteToken) {
-              url.hash = '';
-              window.history.replaceState({}, '', url.toString());
-            }
-          }
+        if (inviteToken && !invitation && !onlineGameId) {
+          void previewInvitation(inviteToken, profile.id);
         }
+        if (invitation) return;
         const gameId = new URLSearchParams(window.location.search).get('game');
         if (gameId && !onlineGameId) {
           const version = sessionVersion;
@@ -275,6 +269,7 @@
     return () => {
       cancelSearch?.();
       disposed = true;
+      invitation = null;
       sessionVersion++;
       unsubscribe?.();
       window.clearInterval(pollTimer);
@@ -353,7 +348,7 @@
   }
 
   async function refreshOnlineState() {
-    if (!api || !signedIn || queueBusy || inviteBusy) return;
+    if (!api || !signedIn || queueBusy || inviteBusy || invitation) return;
     const version = sessionVersion;
     const poll = ++nextPoll;
     const stale = () => !currentSession(version) || poll < lastQueueReply;
@@ -390,6 +385,8 @@
         applyOnlineSnapshot(snapshot);
         void connectLive(snapshot.gameId);
         queueMessage = 'Matched. Game in progress.';
+      } else if (queue.pool === 'classical' && queue.initialClockMs == null) {
+        queueMessage = 'Classical is now 90+30. Select Classical and choose Find opponent to start a new search.';
       } else if (queue.queued) {
         queueMessage = 'Searching for an opponent…';
       } else if (queueMessage.startsWith('Searching')) {
@@ -543,6 +540,57 @@
     }
   }
 
+  async function previewInvitation(token: string, playerId: string) {
+    if (!api) return;
+    // Invalidate any earlier matchmaking poll before showing this offer.
+    sessionVersion++;
+    const offer: Invitation = { token, accepting: false };
+    invitation = offer;
+    queueMessage = '';
+    try {
+      const url = new URL(window.location.href);
+      url.hash = '';
+      await goto(url, { shallow: true, replace: true, state: page.state });
+      if (invitation !== offer) return;
+      const terms = await api.previewInvitation(token);
+      if (invitation !== offer) return;
+      if (!validInvitation(terms, playerId)) throw new Error();
+      invitation = { ...offer, terms };
+    } catch (error) {
+      if (invitation !== offer) return;
+      invitation = null;
+      queueMessage = invitationError(error);
+    }
+  }
+
+  async function acceptInvitation() {
+    if (!api || !signedIn || !invitation?.terms || invitation.accepting ||
+        profile?.id !== invitation.terms.blackPlayerId) return;
+    const { terms } = invitation;
+    invitation.accepting = true;
+    const offer = invitation;
+    let accepted = false;
+    try {
+      const result = await api.acceptInvitation(offer.token, terms);
+      if (invitation !== offer) return;
+      if (result.gameId !== terms.gameId) throw new Error();
+      accepted = true;
+      const snapshot = await api.getGame(terms.gameId);
+      if (invitation !== offer) return;
+      if (snapshot.gameId !== terms.gameId || snapshot.blackPlayerId !== terms.blackPlayerId ||
+          snapshot.whitePlayerId !== terms.whitePlayerId || snapshot.mode !== terms.mode ||
+          snapshot.initialFen !== terms.initialFen || snapshot.incrementMs !== terms.incrementMs) throw new Error();
+      applyOnlineSnapshot(snapshot);
+      void connectLive(terms.gameId);
+      queueMessage = 'Invitation accepted. Game started.';
+    } catch (error) {
+      if (invitation !== offer) return;
+      queueMessage = accepted ? 'Invitation accepted, but the game could not be loaded.' : invitationError(error);
+    } finally {
+      if (invitation === offer) invitation = null;
+    }
+  }
+
   async function createInvitation() {
     if (!api || !signedIn) {
       openSignIn();
@@ -551,11 +599,9 @@
     const version = ++sessionVersion;
     inviteBusy = true;
     try {
-      const initialClockMs = { bullet: 60_000, blitz: 300_000, rapid: 600_000, classical: 1_800_000 }[queuePool];
       const invitation = await api.createInvitation({
         mode: queueMode,
-        initialClockMs,
-        incrementMs: 0,
+        ...onlineClocks[queuePool],
         expiresInHours: 24
       });
       if (!currentSession(version)) return;
@@ -717,6 +763,7 @@
   $: marks = (allowed ? annotations.get(displayedFen) : undefined) ?? emptyMarks();
 
   function clearSession() {
+    invitation = null;
     sessionVersion++;
     if (onlineSnapshot?.status === 'completed') dismissedMatches.add(onlineSnapshot.gameId);
     annotations = new Map();
@@ -1171,44 +1218,65 @@
             <button class="text-action" onclick={() => { premove = null; selected = null; }}>Cancel premove</button>
           </div>
         {/if}
-        <details bind:this={matchmaking} open={Boolean(queueMessage || inviteLink || onlineGameId || (accountError && PUBLIC_CLERK_PUBLISHABLE_KEY))} class:active-online={Boolean(onlineGameId || queueMessage || inviteLink)}>
+        <details bind:this={matchmaking} open={Boolean(invitation || queueMessage || inviteLink || onlineGameId || (accountError && PUBLIC_CLERK_PUBLISHABLE_KEY))} class:active-online={Boolean(invitation || onlineGameId || queueMessage || inviteLink)}>
           <summary>Online Play</summary>
         <div class="matchmaking">
-          {#if !signedIn}<button class="account-button" onclick={openSignIn}>Join / Sign in</button>{/if}
-          <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
-          <label for="queue-pool">Time control</label>
-          <select id="queue-pool" bind:value={queuePool} disabled={blocked}>
-            <option value="bullet">Bullet · 1+0</option>
-            <option value="blitz">Blitz · 5+0</option>
-            <option value="rapid">Rapid · 10+0</option>
-            <option value="classical">Classical · 30+0</option>
-          </select>
-          <label for="queue-mode">Game type</label>
-          <select id="queue-mode" bind:value={queueMode} disabled={blocked}>
-            <option value="casual">Casual</option>
-            <option value="rated">Rated</option>
-          </select>
-          <p class="mode-note">
-            {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
-              Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
-            {:else}
-              Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
-            {/if}
-          </p>
-          <div class="queue-actions">
-            <button class="account-button" onclick={findOpponent} disabled={blocked}>Find opponent</button>
-            <button class="account-button quiet" onclick={createInvitation} disabled={blocked}>Invite a friend</button>
-            <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
-          </div>
-          {#if inviteLink}
-            <div class="invite-share">
-              <label for="invite-link">Private invitation link</label>
-              <input id="invite-link" readonly value={inviteLink} onfocus={(event) => event.currentTarget.select()} />
-              <button class="account-button quiet" onclick={copyInvitationLink}>Copy link</button>
-              <button class="account-button quiet" onclick={revokeInvitation} disabled={inviteBusy}>Revoke invitation</button>
+          {#if invitation}
+            <section class="invitation" aria-label="Private game invitation">
+              <strong>Private game invitation</strong>
+              {#if invitation.terms}
+                {@const terms = invitation.terms}
+                <p>{terms.mode === 'rated' ? 'Rated · affects your Glicko-2 rating' : 'Casual · no rating change'} · {terms.ratingPool}</p>
+                <p>White (host) · {terms.whitePlayerId}<br />Black (you) · {terms.blackPlayerId}</p>
+                <p>Each player starts with {terms.initialClockMs / 1000} seconds and gains {terms.incrementMs / 1000} seconds per move.</p>
+                <p>Starting FEN · <code>{terms.initialFen}</code></p>
+                <p>Game · {terms.gameId}</p>
+                <p role="status">{invitation.accepting ? 'Joining game…' : 'Accepting starts the game and clock. Disconnecting does not pause play.'}</p>
+              {:else}
+                <p role="status">Loading invitation terms…</p>
+              {/if}
+              <div class="queue-actions">
+                <button class="account-button quiet" onclick={() => invitation = null} disabled={invitation.accepting}>Cancel invitation</button>
+                <button class="account-button" onclick={acceptInvitation} disabled={!invitation.terms || invitation.accepting}>Accept and play</button>
+              </div>
+            </section>
+          {:else}
+            {#if !signedIn}<button class="account-button" onclick={openSignIn}>Join / Sign in</button>{/if}
+            <div class="section-title"><span>FIND AN OPPONENT</span><span>EPSILON NETWORK</span></div>
+            <label for="queue-pool">Time control</label>
+            <select id="queue-pool" bind:value={queuePool} disabled={blocked}>
+              <option value="bullet">Bullet · 1+0</option>
+              <option value="blitz">Blitz · 5+0</option>
+              <option value="rapid">Rapid · 10+0</option>
+              <option value="classical">Classical · 90+30</option>
+            </select>
+            <label for="queue-mode">Game type</label>
+            <select id="queue-mode" bind:value={queueMode} disabled={blocked}>
+              <option value="casual">Casual</option>
+              <option value="rated">Rated</option>
+            </select>
+            <p class="mode-note">
+              {#if (onlineSnapshot?.mode ?? queueMode) === 'rated'}
+                Rated games update your Glicko-2 rating. Online takebacks and hints are disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+              {:else}
+                Casual games do not change ratings. Online takebacks and hints are currently disabled. Disconnects do not pause clocks; the opponent can claim a timeout when your clock expires.
+              {/if}
+            </p>
+            <div class="queue-actions">
+              <button class="account-button" onclick={findOpponent} disabled={blocked}>Find opponent</button>
+              <button class="account-button quiet" onclick={createInvitation} disabled={blocked}>Invite a friend</button>
+              <button class="account-button quiet" onclick={cancelQueue} disabled={queueBusy || inviteBusy}>Cancel</button>
             </div>
+            {#if inviteLink}
+              <div class="invite-share">
+                <label for="invite-link">Private invitation link</label>
+                <input id="invite-link" readonly value={inviteLink} onfocus={(event) => event.currentTarget.select()} />
+                <button class="account-button quiet" onclick={copyInvitationLink}>Copy link</button>
+                <button class="account-button quiet" onclick={revokeInvitation} disabled={inviteBusy}>Revoke invitation</button>
+              </div>
+            {/if}
+            {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
           {/if}
-          {#if onlineSnapshot?.status === 'waiting'}<p class="queue-message">Waiting for your opponent to accept the invitation. Your clock has not started.</p>{/if}
           {#if queueMessage}<p class="queue-message" role="status">{queueMessage}</p>{/if}
         </div>
     {#if accountError}

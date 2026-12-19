@@ -46,13 +46,13 @@ Sign out clears profile, ratings, history, federation connection flag, selection
 | bullet | 1+0 | 60000 |
 | blitz | 5+0 | 300000 |
 | rapid | 10+0 | 600000 |
-| classical | 30+0 | 1800000 |
+| classical | 90+30 | 5400000 |
 
 Default to blitz and casual. Explain that rated games affect Glicko-2, casual games leave ratings unchanged, online hints and takebacks are disabled and clocks continue through disconnects. Find opponent and Invite a friend prompt guests to authenticate. Disable both and Cancel during queue or invitation operations. An online game ID locks pool, mode, Find, Invite, New game and Take back, including after completion. Cancel targets the queue only. There is no dedicated resign or exit-completed-game action.
 
-- Find sends pool and mode. Show searching until a game ID arrives immediately or via polling, then fetch the game and connect live. Cancel leaves matchmaking and reports cancellation. Idle queue polling clears an obsolete searching message.
-- Invite requests the selected mode and initial time, zero increment and 24 hours to expiry. Load the waiting game, keep clocks stopped and expose a read-only, select-on-focus origin-relative `/#invite=<encoded token>` link. Copy reports success or manual-copy instructions. Revoke acts only while waiting, deletes the invitation and resets to local play on success. The link can remain visible after activation.
-- After profile load, process a nonempty invite fragment once per mount, accept, fetch the game and connect. Clear the fragment even on failure. Then process `/?game=<encoded id>` when no game is loaded, fetching and connecting directly and removing that query parameter after the attempt. Use history replacement. Surface failures in queue status. Preserve other query parameters. Treat invite links as sensitive.
+- Find sends pool, mode, initialClockMs and incrementMs. Legacy classical searches need an explicit new join. Preserve previously matched games. Show searching until a game ID arrives immediately or via polling, then fetch the game and connect live. Cancel leaves matchmaking and reports cancellation. Idle queue polling clears an obsolete searching message.
+- Invite requests the selected mode and preset clocks (30000 ms increment for classical, zero otherwise) and 24 hours to expiry. Preview accepts 1–10800000 ms per side and 0–60000 ms increment independently. New 30+0 invitations stay rapid. Load the waiting game, keep clocks stopped and expose a read-only, select-on-focus origin-relative `/#invite=<encoded token>` link. Copy reports success or manual-copy instructions. Revoke acts only while waiting, deletes the invitation and resets to local play on success. The link can remain visible after activation.
+- After profile load, clear the invite fragment and request a read-only preview. Verify the signed-in guest is Black, show both seats, game ID, mode, pool, clocks and starting FEN. Only Accept and play submits the unchanged terms. Cancel discards the offer locally. Missing, invalid or rejected previews never trigger acceptance. Fetch the matching game and connect only on success. With no pending invite, process `/?game=<encoded id>` when no game is loaded, fetching and connecting directly and removing that query parameter after the attempt. Use history replacement. Surface failures in queue status. Preserve other query parameters. Treat invite links as sensitive.
 
 ### Authoritative game loop
 
@@ -99,8 +99,8 @@ All paths below start with `/v1`. IDs and tokens are strings, clocks are millise
 | --- | --- |
 | GET /me, PATCH /me/profile | Profile has id, username, displayName, nullable countryCode, bio, profileVisibility. PATCH accepts editable fields and returns profile. |
 | GET /me/ratings, GET /me/ratings/history | Arrays of pool, ratingSystem, rating, deviation, volatility, ratedGames, provisional, nullable lastRatedAt, or events with gameId, pool, ratingSystem, ratingBefore, ratingAfter, delta, createdAt. |
-| GET, POST, DELETE /matchmaking/queue | POST sends pool and mode. GET and POST return queued plus nullable pool, mode, queuedAt and gameId. DELETE leaves with no data needed. |
-| POST /invitations, POST /invitations/accept, DELETE /invitations/{gameId} | Create with mode, initialClockMs, incrementMs, expiresInHours for gameId, token, expiresAt. Accept with token for gameId. Delete revokes. |
+| GET, POST, DELETE /matchmaking/queue | POST sends pool, mode, initialClockMs and incrementMs. GET and POST return queued plus nullable pool, mode, queuedAt, gameId, initialClockMs and incrementMs. DELETE leaves with no data needed. |
+| POST /invitations, POST /invitations/preview, POST /invitations/accept, DELETE /invitations/{gameId} | Create with mode, initialClockMs, incrementMs, expiresInHours for gameId, token, expiresAt. Preview with token for gameId, whitePlayerId, blackPlayerId, mode, ratingPool, initialFen, initialClockMs and incrementMs. Accept with token and that object as terms for gameId. Delete revokes. |
 | GET /games/{gameId} | gameId, status, mode, version, initialFen, currentFen, whitePlayerId, nullable blackPlayerId, whiteClockMs, blackClockMs, incrementMs, nullable result and moves. Each move has ply, playerId, uci, san, fenAfter, clockRemainingMs, gameVersion. |
 | POST /games/{gameId}/moves, POST /games/{gameId}/claim-timeout | Move sends commandId, expectedVersion, uci. Claim has no body. Refetch for state. |
 | POST /ws-ticket | Returns ticket and expiresAt for the socket described above. |
